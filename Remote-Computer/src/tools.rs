@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::caller::User;
 use crate::failure::{Failure, refused};
+use crate::rules;
 use crate::server::State;
 use crate::store;
 
@@ -257,17 +258,32 @@ pub async fn call(state: &State, user: &User, name: &str, arguments: JsonObject)
         _ => return Err(Failure::Parameters(format!("no tool named {name}"))),
     };
     let pool = state.store.pool(&state.client).await?;
-    let id = store::usable(pool, user, &computer).await?;
+    let id = usable(state, pool, user, &computer).await?;
     let outcome = state.links.ask(id, &computer, user.named(), action).await?;
     Ok(said(&computer, outcome))
+}
+
+/// The id of the computer named `name`, if `user` may use it (rule 1);
+/// else refused, in the same words whether or not there is one.
+async fn usable(state: &State, pool: &sqlx::PgPool, user: &User, name: &str) -> Result<i64, Failure> {
+    let refusal = || refused!("there is no computer {name:?} you may use; `list_computers` says which you may");
+    let Some(found) = store::named_computer(pool, name).await? else {
+        return Err(refusal());
+    };
+    let rules = store::rules_of(pool, found.id).await?;
+    let tags = if rules::needs_tags(&rules, user) { state.daemon.tags(&state.client, user).await? } else { Vec::new() };
+    if rules::may(&rules, user, &tags) { Ok(found.id) } else { Err(refusal()) }
 }
 
 /// `list_computers`: rule 1.
 async fn list_computers(state: &State, user: &User) -> Result<CallToolResult, Failure> {
     let pool = state.store.pool(&state.client).await?;
-    let computers: Vec<Value> = store::computers_of(pool, user)
+    let mut rules = store::rules(pool).await?;
+    let tags = if rules.values().any(|rules| rules::needs_tags(rules, user)) { state.daemon.tags(&state.client, user).await? } else { Vec::new() };
+    let computers: Vec<Value> = store::computers(pool)
         .await?
         .into_iter()
+        .filter(|computer| rules::may(&rules.remove(&computer.id).unwrap_or_default(), user, &tags))
         .map(|computer| {
             let open = state.links.get(computer.id);
             let hello = open.as_ref().map(|link| link.hello.clone()).or(computer.hello);

@@ -8,9 +8,13 @@
 //!    is known by the hash of the key it presents. Names are unique.
 //! 2. **What its link last said of it** (its hello) and when it was last
 //!    seen are kept beside it.
-//! 3. **Who may use it** is a list of users, each by the name
-//!    [`User::named`] gives, beside the user itself. A computer removed
-//!    takes its list with it.
+//! 3. **Who may use it** is its rules ([`rules`](crate::rules)): each a
+//!    list, allow or disallow, and who it is for, kept by its
+//!    [`Who::key`]. A rule is in one list at most, once: put in one list,
+//!    it is taken out of the other. A computer removed takes its
+//!    rules with it.
+
+use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use diverge_sdk::container_proxy::inside::{Client, Scope};
@@ -21,7 +25,7 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::OnceCell;
 
-use crate::caller::User;
+use crate::rules::{List, Rules, Who};
 use crate::failure::{Failure, refused};
 
 /// The schema, made when the pool is.
@@ -35,11 +39,12 @@ CREATE TABLE IF NOT EXISTS remote_computer.computers (
     last_seen  TIMESTAMPTZ,
     hello      JSONB
 );
-CREATE TABLE IF NOT EXISTS remote_computer.allowed (
+CREATE TABLE IF NOT EXISTS remote_computer.rules (
     computer_id BIGINT NOT NULL REFERENCES remote_computer.computers (id) ON DELETE CASCADE,
-    user_name   TEXT NOT NULL,
-    user_value  JSONB NOT NULL,
-    PRIMARY KEY (computer_id, user_name)
+    list        TEXT NOT NULL CHECK (list IN ('allow', 'disallow')),
+    who_key     TEXT NOT NULL,
+    who         JSONB NOT NULL,
+    PRIMARY KEY (computer_id, list, who_key)
 );
 ";
 
@@ -106,28 +111,27 @@ pub async fn computers(pool: &PgPool) -> Result<Vec<Computer>, Failure> {
     Ok(rows.into_iter().map(computer).collect())
 }
 
-/// The computers `user` may use.
-pub async fn computers_of(pool: &PgPool, user: &User) -> Result<Vec<Computer>, Failure> {
-    let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM remote_computer.computers c WHERE EXISTS (SELECT 1 FROM remote_computer.allowed a WHERE a.computer_id = c.id AND a.user_name = $1) ORDER BY name"
-    )))
-    .bind(user.named())
-    .fetch_all(pool)
-    .await?;
-    Ok(rows.into_iter().map(computer).collect())
+/// The computer named `name`, if there is one.
+pub async fn named_computer(pool: &PgPool, name: &str) -> Result<Option<Computer>, Failure> {
+    let row = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {COLUMNS} FROM remote_computer.computers WHERE name = $1"))).bind(name).fetch_optional(pool).await?;
+    Ok(row.map(computer))
 }
 
-/// The computer named `name`, if `user` may use it; else why not, saying
-/// nothing of a computer they may not use.
-pub async fn usable(pool: &PgPool, user: &User, name: &str) -> Result<i64, Failure> {
-    let id: Option<i64> = sqlx::query_scalar(
-        "SELECT c.id FROM remote_computer.computers c JOIN remote_computer.allowed a ON a.computer_id = c.id AND a.user_name = $2 WHERE c.name = $1",
-    )
-    .bind(name)
-    .bind(user.named())
-    .fetch_optional(pool)
-    .await?;
-    id.ok_or_else(|| refused!("there is no computer {name:?} you may use; `list_computers` says which you may"))
+/// Every computer's rules, by the computer's id: rule 3.
+pub async fn rules(pool: &PgPool) -> Result<HashMap<i64, Rules>, Failure> {
+    let rows: Vec<(i64, String, sqlx::types::Json<Who>)> = sqlx::query_as("SELECT computer_id, list, who FROM remote_computer.rules ORDER BY computer_id, list, who_key").fetch_all(pool).await?;
+    let mut rules: HashMap<i64, Rules> = HashMap::new();
+    for (id, list, who) in rows {
+        if let Some(list) = List::from_str(&list) {
+            rules.entry(id).or_default().push((list, who.0));
+        }
+    }
+    Ok(rules)
+}
+
+/// One computer's rules: rule 3.
+pub async fn rules_of(pool: &PgPool, id: i64) -> Result<Rules, Failure> {
+    Ok(rules(pool).await?.remove(&id).unwrap_or_default())
 }
 
 /// The computer a key is of: rule 1.
@@ -192,29 +196,36 @@ pub async fn remove(pool: &PgPool, name: &str) -> Result<i64, Failure> {
     Ok(id)
 }
 
-/// `user` may use the computer named `name`.
-pub async fn allow(pool: &PgPool, name: &str, user: &User) -> Result<(), Failure> {
+/// A rule put in a list of the computer named `name`, and taken out of
+/// the other list where it is there: rule 3. A rule already in the list
+/// stays as it is.
+pub async fn add_rule(pool: &PgPool, name: &str, list: List, who: &Who) -> Result<(), Failure> {
+    if list == List::Disallow && matches!(who, Who::AllAgents | Who::AllAccounts) {
+        return Err(refused!("the disallow list takes tags, agents and accounts: to let no agent or no account use {name:?}, leave them out of its allow list"));
+    }
     let id = named(pool, name).await?;
-    sqlx::query("INSERT INTO remote_computer.allowed (computer_id, user_name, user_value) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+    let mut transaction = pool.begin().await?;
+    sqlx::query("DELETE FROM remote_computer.rules WHERE computer_id = $1 AND list <> $2 AND who_key = $3").bind(id).bind(list.as_str()).bind(who.key()).execute(&mut *transaction).await?;
+    sqlx::query("INSERT INTO remote_computer.rules (computer_id, list, who_key, who) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING")
         .bind(id)
-        .bind(user.named())
-        .bind(sqlx::types::Json(user))
-        .execute(pool)
+        .bind(list.as_str())
+        .bind(who.key())
+        .bind(sqlx::types::Json(who))
+        .execute(&mut *transaction)
         .await?;
+    transaction.commit().await?;
     Ok(())
 }
 
-/// `user` may no longer use the computer named `name`.
-pub async fn disallow(pool: &PgPool, name: &str, user: &User) -> Result<(), Failure> {
+/// A rule taken out of a list of the computer named `name`; refused where
+/// it is not in it.
+pub async fn remove_rule(pool: &PgPool, name: &str, list: List, who: &Who) -> Result<(), Failure> {
     let id = named(pool, name).await?;
-    sqlx::query("DELETE FROM remote_computer.allowed WHERE computer_id = $1 AND user_name = $2").bind(id).bind(user.named()).execute(pool).await?;
+    let removed = sqlx::query("DELETE FROM remote_computer.rules WHERE computer_id = $1 AND list = $2 AND who_key = $3").bind(id).bind(list.as_str()).bind(who.key()).execute(pool).await?;
+    if removed.rows_affected() == 0 {
+        return Err(refused!("the {} list of {name:?} has no such rule", list.as_str()));
+    }
     Ok(())
-}
-
-/// Who may use the computer of `id`.
-pub async fn allowed(pool: &PgPool, id: i64) -> Result<Vec<User>, Failure> {
-    let users: Vec<sqlx::types::Json<User>> = sqlx::query_scalar("SELECT user_value FROM remote_computer.allowed WHERE computer_id = $1 ORDER BY user_name").bind(id).fetch_all(pool).await?;
-    Ok(users.into_iter().map(|user| user.0).collect())
 }
 
 #[cfg(test)]

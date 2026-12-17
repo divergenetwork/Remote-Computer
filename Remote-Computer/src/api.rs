@@ -27,10 +27,11 @@ use remote_computer_protocol::{FromLink, VERSION};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::caller::{self, User};
+use crate::caller;
 use crate::failure::{Failure, refused};
 use crate::links;
 use crate::register;
+use crate::rules::{self, List, Who};
 use crate::server::State;
 use crate::store;
 use crate::trust;
@@ -54,6 +55,7 @@ pub fn routes() -> axum::Router<Arc<State>> {
         .route("/api/admin/remove", post(remove))
         .route("/api/admin/allow", post(allow))
         .route("/api/admin/disallow", post(disallow))
+        .route("/api/admin/remove_rule", post(remove_rule))
         .route("/api/admin/users", post(users))
 }
 
@@ -165,17 +167,19 @@ fn answered(outcome: Result<Value, Failure>) -> Response {
 }
 
 /// `POST /api/admin/computers`: every computer, whether it is linked now,
-/// and who may use it.
+/// and its rules.
 async fn computers(Shared(state): Shared<Arc<State>>, headers: HeaderMap) -> Response {
     answered(
         async {
             admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
             let mut listed = Vec::new();
+            let mut rules = store::rules(pool).await?;
             for computer in store::computers(pool).await? {
-                let allowed = store::allowed(pool, computer.id).await?;
+                let rules = rules.remove(&computer.id).unwrap_or_default();
+                let list = |of: List| rules.iter().filter(|(list, _)| *list == of).map(|(_, who)| who.clone()).collect::<Vec<Who>>();
                 let online = state.links.get(computer.id).is_some();
-                listed.push(json!({ "computer": computer, "online": online, "allowed": allowed }));
+                listed.push(json!({ "computer": computer, "online": online, "allow": list(List::Allow), "disallow": list(List::Disallow) }));
             }
             Ok(json!({ "computers": listed }))
         }
@@ -245,60 +249,86 @@ async fn remove(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body
     )
 }
 
-/// A computer, and a user.
+/// A computer, and a rule.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Allowing {
+struct Ruled {
     computer: String,
-    user: User,
+    who: Who,
 }
 
-/// `POST /api/admin/allow`: only one of Remote-Computer's users may be
-/// allowed, so a mistyped user is caught.
-async fn allow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Allowing>) -> Response {
+/// `POST /api/admin/allow`: the rule put in the allow list, and out of the
+/// disallow list. A rule for one agent or account is taken only for one of
+/// Remote-Computer's users, so a mistyped one is caught.
+async fn allow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Ruled>) -> Response {
     answered(
         async {
             admitted(&headers)?;
             let registered = register::registered().ok_or(Failure::Unregistered)?;
-            if !state.daemon.users(&state.client, registered).await?.contains(&body.user) {
+            if let Some(user) = body.who.user()
+                && !state.daemon.users(&state.client, registered).await?.contains_key(&user)
+            {
                 return Err(refused!(
-                    "{} is not one of Remote-Computer's users: give the agent Remote-Computer, or the account a role that lets it connect to Remote-Computer, first",
-                    body.user
+                    "{user} is not one of Remote-Computer's users: give the agent Remote-Computer, or the account a role that lets it connect to Remote-Computer, first"
                 ));
             }
             let pool = state.store.pool(&state.client).await?;
-            store::allow(pool, &body.computer, &body.user).await?;
-            Ok(json!({ "allowed": body.user, "computer": body.computer }))
+            store::add_rule(pool, &body.computer, List::Allow, &body.who).await?;
+            Ok(json!({ "allowed": body.who, "computer": body.computer }))
         }
         .await,
     )
 }
 
-/// `POST /api/admin/disallow`.
-async fn disallow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Allowing>) -> Response {
+/// `POST /api/admin/disallow`: the rule put in the disallow list, and out
+/// of the allow list.
+async fn disallow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Ruled>) -> Response {
     answered(
         async {
             admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
-            store::disallow(pool, &body.computer, &body.user).await?;
-            Ok(json!({ "disallowed": body.user, "computer": body.computer }))
+            store::add_rule(pool, &body.computer, List::Disallow, &body.who).await?;
+            Ok(json!({ "disallowed": body.who, "computer": body.computer }))
         }
         .await,
     )
 }
 
-/// `POST /api/admin/users`: every user of Remote-Computer, each with the
-/// computers they may use.
+/// A computer, a list, and a rule in it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listed {
+    computer: String,
+    list: List,
+    who: Who,
+}
+
+/// `POST /api/admin/remove_rule`: the rule taken out of its list.
+async fn remove_rule(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Listed>) -> Response {
+    answered(
+        async {
+            admitted(&headers)?;
+            let pool = state.store.pool(&state.client).await?;
+            store::remove_rule(pool, &body.computer, body.list, &body.who).await?;
+            Ok(json!({ "removed": body.who, "list": body.list, "computer": body.computer }))
+        }
+        .await,
+    )
+}
+
+/// `POST /api/admin/users`: every user of Remote-Computer, each with their
+/// tags and the computers they may use.
 async fn users(Shared(state): Shared<Arc<State>>, headers: HeaderMap) -> Response {
     answered(
         async {
             admitted(&headers)?;
             let registered = register::registered().ok_or(Failure::Unregistered)?;
             let pool = state.store.pool(&state.client).await?;
+            let (computers, rules) = (store::computers(pool).await?, store::rules(pool).await?);
             let mut listed = Vec::new();
-            for user in state.daemon.users(&state.client, registered).await? {
-                let computers: Vec<String> = store::computers_of(pool, &user).await?.into_iter().map(|computer| computer.name).collect();
-                listed.push(json!({ "user": user, "computers": computers }));
+            for (user, tags) in state.daemon.users(&state.client, registered).await? {
+                let usable: Vec<&str> = computers.iter().filter(|computer| rules.get(&computer.id).is_some_and(|rules| rules::may(rules, &user, &tags))).map(|computer| computer.name.as_str()).collect();
+                listed.push(json!({ "user": user, "tags": tags, "computers": usable }));
             }
             Ok(json!({ "users": listed }))
         }

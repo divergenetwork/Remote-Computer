@@ -16,6 +16,7 @@ mod eligible;
 mod failure;
 mod links;
 mod register;
+mod rules;
 mod server;
 mod store;
 mod tools;
