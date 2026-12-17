@@ -1,0 +1,28 @@
+# Releases the image `remote-computer`, the tool agents and accounts use a computer with, to
+# registry.diverge.network, by hand: Actions, this workflow, Run workflow.
+#
+# The image's version is the `version` of `Remote-Computer/Cargo.toml`. It is
+# tagged with that and with `latest`. What a release does is
+# `release-image.yml`.
+
+name: release remote-computer
+
+on:
+  workflow_dispatch:
+
+# One release of this image at a time, and none cut short.
+concurrency:
+  group: release-remote-computer
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write   # GitHub signs the run the token it publishes by
+
+jobs:
+  release:
+    uses: ./.github/workflows/release-image.yml
+    with:
+      image: remote-computer
+      folder: Remote-Computer
+      namespace: diverge

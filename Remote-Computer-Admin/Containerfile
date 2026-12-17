@@ -1,0 +1,46 @@
+# Remote-Computer-Admin's image: a musl binary on Alpine, and nothing else.
+#
+# The container proxy is NOT in this image. The provider puts it beside
+# the program at run time.
+#
+# Build from the repository's root, which is the context, since the
+# crate is a member of the workspace there:
+#
+#     podman build -f Remote-Computer-Admin/Containerfile .
+#
+# Every member of the workspace is copied, since Cargo reads each one's
+# manifest to load it; only `remote-computer-admin` is built.
+#
+# Base images are pinned by digest, so the same source builds the same
+# image. Change them deliberately.
+
+# rust:1.98.0-alpine3.24: the musl toolchain is the image's default
+# target, so what it builds runs on the Alpine below.
+FROM docker.io/library/rust:1.98.0-alpine3.24@sha256:a10e64dd139b7387337c7fbe8aca31b959b57b2fd4c8ae20a02cf1d6ea424dce AS build
+
+# A C toolchain, for any dependency that compiles C.
+RUN apk add --no-cache build-base
+
+WORKDIR /build
+
+COPY Cargo.toml Cargo.lock ./
+COPY Remote-Computer Remote-Computer
+COPY Remote-Computer-Admin Remote-Computer-Admin
+COPY Remote-Computer-Link Remote-Computer-Link
+COPY Remote-Computer-Protocol Remote-Computer-Protocol
+
+RUN cargo build --release --locked -p remote-computer-admin
+
+# alpine:latest, by digest.
+FROM docker.io/library/alpine@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
+
+COPY --from=build /build/target/release/remote-computer-admin /usr/local/bin/remote-computer-admin
+
+# What the image says of itself: its type, its name, the schema of its
+# arguments, what it needs.
+COPY Remote-Computer-Admin/.diverge /.diverge
+
+# The program's own server, on the loopback: 8080, or whatever `PORT`
+# names. Nothing is exposed: the proxy is the only thing that dials it.
+
+ENTRYPOINT ["/usr/local/bin/remote-computer-admin"]

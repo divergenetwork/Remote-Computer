@@ -1,0 +1,21 @@
+# Remote-Computer: agents and people use a real computer, by its shell and
+# its screen. Two tool images, the program run on a computer, and what the
+# tool and that program say to each other.
+[workspace]
+resolver = "3"
+members = ["Remote-Computer", "Remote-Computer-Admin", "Remote-Computer-Link", "Remote-Computer-Protocol"]
+
+[workspace.package]
+edition = "2024"
+authors = ["Ronald Lewis Riggles III"]
+license = "MIT"
+repository = "https://github.com/divergenetwork/Remote-Computer"
+
+[workspace.dependencies]
+remote-computer-protocol = { path = "Remote-Computer-Protocol" }
+diverge-sdk = { version = "1.0.6" }
+axum = { version = "0.8.9" }
+schemars = { version = "1.2.3" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net", "rt-multi-thread", "sync"] }

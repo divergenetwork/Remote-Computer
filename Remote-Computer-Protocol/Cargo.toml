@@ -1,0 +1,14 @@
+# What Remote-Computer and the program run on a computer say to each other,
+# over the link's WebSocket.
+[package]
+name = "remote-computer-protocol"
+publish = false
+version = "1.0.0"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
