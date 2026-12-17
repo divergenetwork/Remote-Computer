@@ -27,9 +27,10 @@ use remote_computer_protocol::{FromLink, VERSION};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::caller;
+use crate::caller::{self, User};
 use crate::failure::{Failure, refused};
 use crate::links;
+use crate::paging;
 use crate::register;
 use crate::rules::{self, List, Who};
 use crate::server::State;
@@ -166,22 +167,38 @@ fn answered(outcome: Result<Value, Failure>) -> Response {
     }
 }
 
-/// `POST /api/admin/computers`: every computer, whether it is linked now,
-/// and its rules.
-async fn computers(Shared(state): Shared<Arc<State>>, headers: HeaderMap) -> Response {
+/// A page of a list, by the key it is in the order of: [`paging`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Paged<K> {
+    #[serde(default)]
+    count: Option<usize>,
+    #[serde(default)]
+    after: Option<K>,
+    #[serde(default)]
+    before: Option<K>,
+}
+
+/// `POST /api/admin/computers`: a page of the computers, by name, each with
+/// whether it is linked now, and its rules.
+async fn computers(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(asked): Json<Paged<String>>) -> Response {
     answered(
         async {
             admitted(&headers)?;
+            let count = paging::count(asked.count)?;
             let pool = state.store.pool(&state.client).await?;
             let mut listed = Vec::new();
             let mut rules = store::rules(pool).await?;
-            for computer in store::computers(pool).await? {
+            let mut computers = store::computers(pool).await?;
+            computers.sort_by(|one, other| one.name.cmp(&other.name));
+            let page = paging::page(computers, |computer| computer.name.clone(), asked.after.as_ref(), asked.before.as_ref(), count);
+            for computer in page.items {
                 let rules = rules.remove(&computer.id).unwrap_or_default();
                 let list = |of: List| rules.iter().filter(|(list, _)| *list == of).map(|(_, who)| who.clone()).collect::<Vec<Who>>();
                 let online = state.links.get(computer.id).is_some();
                 listed.push(json!({ "computer": computer, "online": online, "allow": list(List::Allow), "disallow": list(List::Disallow) }));
             }
-            Ok(json!({ "computers": listed }))
+            Ok(json!({ "computers": listed, "more_before": page.more_before, "more_after": page.more_after }))
         }
         .await,
     )
@@ -316,21 +333,24 @@ async fn remove_rule(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json
     )
 }
 
-/// `POST /api/admin/users`: every user of Remote-Computer, each with their
-/// tags and the computers they may use.
-async fn users(Shared(state): Shared<Arc<State>>, headers: HeaderMap) -> Response {
+/// `POST /api/admin/users`: a page of Remote-Computer's users, each with
+/// their tags and the computers they may use.
+async fn users(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(asked): Json<Paged<User>>) -> Response {
     answered(
         async {
             admitted(&headers)?;
+            let count = paging::count(asked.count)?;
             let registered = register::registered().ok_or(Failure::Unregistered)?;
             let pool = state.store.pool(&state.client).await?;
             let (computers, rules) = (store::computers(pool).await?, store::rules(pool).await?);
             let mut listed = Vec::new();
-            for (user, tags) in state.daemon.users(&state.client, registered).await? {
+            let users: Vec<(User, Vec<String>)> = state.daemon.users(&state.client, registered).await?.into_iter().collect();
+            let page = paging::page(users, |(user, _)| user.clone(), asked.after.as_ref(), asked.before.as_ref(), count);
+            for (user, tags) in page.items {
                 let usable: Vec<&str> = computers.iter().filter(|computer| rules.get(&computer.id).is_some_and(|rules| rules::may(rules, &user, &tags))).map(|computer| computer.name.as_str()).collect();
                 listed.push(json!({ "user": user, "tags": tags, "computers": usable }));
             }
-            Ok(json!({ "users": listed }))
+            Ok(json!({ "users": listed, "more_before": page.more_before, "more_after": page.more_after }))
         }
         .await,
     )

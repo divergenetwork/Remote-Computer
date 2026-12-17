@@ -15,6 +15,7 @@ mod daemon;
 mod eligible;
 mod failure;
 mod links;
+mod paging;
 mod register;
 mod rules;
 mod server;

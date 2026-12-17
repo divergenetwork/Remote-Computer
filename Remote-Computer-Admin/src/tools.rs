@@ -27,11 +27,6 @@ const ASSETS: [(&str, &str); 6] = [
 /// Every tool's name, in the order they are listed.
 pub const NAMES: [&str; 8] = ["list_computers", "add_computer", "rename_computer", "remove_computer", "allow", "disallow", "remove_rule", "list_users"];
 
-/// No parameters.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Nothing {}
-
 /// A computer to add.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +51,48 @@ pub struct Rename {
 pub struct Named {
     /// The computer, by its name.
     pub computer: String,
+}
+
+/// A page of the computers.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListComputers {
+    /// The most computers to answer, 1 to 1000. 100 when left out.
+    #[serde(default)]
+    pub count: Option<usize>,
+    /// Answer the computers listed after the one of this name.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// Answer the computers listed before the one of this name; alone, the
+    /// last `count` of them.
+    #[serde(default)]
+    pub before: Option<String>,
+}
+
+/// A user of Remote-Computer, as `list_users` names them.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum User {
+    /// An agent, by its template and its index.
+    Agent { template: String, index: i64 },
+    /// An account, by its identity.
+    Account { issuer: String, subject: String },
+}
+
+/// A page of the users.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListUsers {
+    /// The most users to answer, 1 to 1000. 100 when left out.
+    #[serde(default)]
+    pub count: Option<usize>,
+    /// Answer the users listed after this one.
+    #[serde(default)]
+    pub after: Option<User>,
+    /// Answer the users listed before this one; alone, the last `count` of
+    /// them.
+    #[serde(default)]
+    pub before: Option<User>,
 }
 
 /// Who an allow rule is for.
@@ -133,14 +170,14 @@ pub struct RemoveRule {
 /// Every tool, as `tools/list` states them.
 pub fn all() -> Vec<Tool> {
     vec![
-        tool::<Nothing>("list_computers", "Every computer: whether it is linked now, what its link last said of it, and its allow and disallow lists. A user may use a computer when no rule of its disallow list names them and a rule of its allow list does."),
+        tool::<ListComputers>("list_computers", "The computers, by name, a page at a time (`more_before` and `more_after` say whether there are more, which `before` and `after` reach): whether it is linked now, what its link last said of it, and its allow and disallow lists. A user may use a computer when no rule of its disallow list names them and a rule of its allow list does."),
         tool::<Add>("add_computer", "Add a computer. Answers its key, shown this once, and how to download and start its link on the computer."),
         tool::<Rename>("rename_computer", "Rename a computer. Its users call it by the new name."),
         tool::<Named>("remove_computer", "Remove a computer: its link is closed, its key no longer works, and no one may use it."),
         tool::<Allow>("allow", "Put a rule in a computer's allow list, and take it out of its disallow list: let every agent, every account, the agents or the accounts with a tag, or one agent or account use the computer, its shell and its screen, freely, while its link runs."),
         tool::<Disallow>("disallow", "Put a rule in a computer's disallow list, and take it out of its allow list: the agents or the accounts with a tag, or one agent or account, may not use the computer, whatever its allow list says."),
         tool::<RemoveRule>("remove_rule", "Take a rule out of a computer's allow list or disallow list."),
-        tool::<Nothing>("list_users", "Every user of Remote-Computer (the agents that have it, and the accounts that may connect to it), each with their tags and the computers they may use."),
+        tool::<ListUsers>("list_users", "The users of Remote-Computer (the agents that have it, and the accounts that may connect to it), each with their tags and the computers they may use. A page at a time: `more_before` and `more_after` say whether there are more, which `before` and `after` reach."),
     ]
 }
 
@@ -160,8 +197,8 @@ pub async fn call(state: &State, name: &str, arguments: JsonObject) -> Result<Ca
     let ask = |path: &'static str, body: Value| async move { state.remote.ask(&state.client, path, &body).await };
     let answer = match name {
         "list_computers" => {
-            parameters::<Nothing>(arguments)?;
-            ask("computers", json!({})).await?
+            let listed: ListComputers = parameters(arguments)?;
+            ask("computers", json!({ "count": listed.count, "after": listed.after, "before": listed.before })).await?
         }
         "add_computer" => {
             let add: Add = parameters(arguments)?;
@@ -186,8 +223,8 @@ pub async fn call(state: &State, name: &str, arguments: JsonObject) -> Result<Ca
             ask("remove_rule", json!({ "computer": removed.computer, "list": removed.list, "who": removed.who })).await?
         }
         "list_users" => {
-            parameters::<Nothing>(arguments)?;
-            ask("users", json!({})).await?
+            let listed: ListUsers = parameters(arguments)?;
+            ask("users", json!({ "count": listed.count, "after": listed.after, "before": listed.before })).await?
         }
         _ => return Err(format!("no tool named {name}")),
     };

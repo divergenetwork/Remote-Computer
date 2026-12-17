@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::caller::User;
 use crate::failure::{Failure, refused};
+use crate::paging;
 use crate::rules;
 use crate::server::State;
 use crate::store;
@@ -39,10 +40,21 @@ const TEXT_MAX: usize = 10_000;
 /// Every tool's name, in the order they are listed.
 pub const NAMES: [&str; 9] = ["list_computers", "shell", "screenshot", "click", "move_mouse", "drag", "scroll", "type_text", "press_key"];
 
-/// No parameters.
+/// A page of the computers you may use.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Nothing {}
+pub struct ListComputers {
+    /// The most computers to answer, 1 to 1000. 100 when left out.
+    #[serde(default)]
+    pub count: Option<usize>,
+    /// Answer the computers listed after the one of this name.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// Answer the computers listed before the one of this name; alone, the
+    /// last `count` of them.
+    #[serde(default)]
+    pub before: Option<String>,
+}
 
 /// A command to run.
 #[derive(Deserialize, JsonSchema)]
@@ -167,7 +179,7 @@ pub struct PressKey {
 /// Every tool, as `tools/list` states them.
 pub fn all() -> Vec<Tool> {
     vec![
-        tool::<Nothing>("list_computers", "The computers you may use: each one's name, whether it is online now, its operating system, and the size of its screenshots."),
+        tool::<ListComputers>("list_computers", "The computers you may use, by name: each one's name, whether it is online now, its operating system, and the size of its screenshots. A page at a time: `more_before` and `more_after` say whether there are more, which `before` and `after` reach."),
         tool::<Shell>("shell", "Run one command on a computer: bash on Linux and macOS, PowerShell on Windows. Answers what it wrote (stdout and stderr together, its middle cut past 30000 characters), its exit code and the working directory after it. `cd` and exported variables carry over to your next command in the same channel, and your channels are yours alone."),
         tool::<Screenshot>("screenshot", "See a computer's screen, scaled to at most 1280 pixels wide. Every x and y the other tools take is a pixel of this image."),
         tool::<Click>("click", "Click at a pixel of the screenshot."),
@@ -203,10 +215,7 @@ fn parameters<P: DeserializeOwned>(arguments: JsonObject) -> Result<P, Failure> 
 /// Call the tool `name` for `user` with `arguments`.
 pub async fn call(state: &State, user: &User, name: &str, arguments: JsonObject) -> Result<CallToolResult, Failure> {
     let (computer, action) = match name {
-        "list_computers" => {
-            parameters::<Nothing>(arguments)?;
-            return list_computers(state, user).await;
-        }
+        "list_computers" => return list_computers(state, user, parameters(arguments)?).await,
         "shell" => {
             let shell: Shell = parameters(arguments)?;
             if shell.command.trim().is_empty() {
@@ -276,14 +285,20 @@ async fn usable(state: &State, pool: &sqlx::PgPool, user: &User, name: &str) -> 
 }
 
 /// `list_computers`: rule 1.
-async fn list_computers(state: &State, user: &User) -> Result<CallToolResult, Failure> {
+async fn list_computers(state: &State, user: &User, asked: ListComputers) -> Result<CallToolResult, Failure> {
+    let count = paging::count(asked.count)?;
     let pool = state.store.pool(&state.client).await?;
     let mut rules = store::rules(pool).await?;
     let tags = if rules.values().any(|rules| rules::needs_tags(rules, user)) { state.daemon.tags(&state.client, user).await? } else { Vec::new() };
-    let computers: Vec<Value> = store::computers(pool)
-        .await?
+    let mut usable: Vec<store::Computer> = store::computers(pool).await?.into_iter().filter(|computer| rules::may(&rules.remove(&computer.id).unwrap_or_default(), user, &tags)).collect();
+    if usable.is_empty() {
+        return Err(refused!("there is no computer you may use: an administrator of Remote-Computer allows you one"));
+    }
+    usable.sort_by(|one, other| one.name.cmp(&other.name));
+    let page = paging::page(usable, |computer| computer.name.clone(), asked.after.as_ref(), asked.before.as_ref(), count);
+    let computers: Vec<Value> = page
+        .items
         .into_iter()
-        .filter(|computer| rules::may(&rules.remove(&computer.id).unwrap_or_default(), user, &tags))
         .map(|computer| {
             let open = state.links.get(computer.id);
             let hello = open.as_ref().map(|link| link.hello.clone()).or(computer.hello);
@@ -298,10 +313,7 @@ async fn list_computers(state: &State, user: &User) -> Result<CallToolResult, Fa
             listed
         })
         .collect();
-    if computers.is_empty() {
-        return Err(refused!("there is no computer you may use: an administrator of Remote-Computer allows you one"));
-    }
-    Ok(CallToolResult::structured(json!({ "computers": computers })))
+    Ok(CallToolResult::structured(json!({ "computers": computers, "more_before": page.more_before, "more_after": page.more_after })))
 }
 
 /// What the link answered, as the tool's result.
@@ -348,6 +360,8 @@ mod tests {
         let click: Click = parameters(json!({"computer": "desk", "x": 1, "y": 2}).as_object().cloned().expect("an object")).expect("parsed");
         assert_eq!(click.button, Button::Left);
         assert!(parameters::<Screenshot>(json!({"computer": "desk", "zoom": 2}).as_object().cloned().expect("an object")).is_err());
+        let listed: ListComputers = parameters(JsonObject::new()).expect("parsed");
+        assert_eq!((listed.count, listed.after, listed.before), (None, None, None));
     }
 
     #[test]
