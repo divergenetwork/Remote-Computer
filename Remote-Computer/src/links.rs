@@ -24,10 +24,11 @@ use crate::failure::Failure;
 const ACTION_WAIT: Duration = Duration::from_secs(60);
 
 /// How long `action` may wait for its answer: rule 2. A command waits for
-/// its own timeout and a minute more, for the link to kill it and answer.
+/// its channel, then for its own timeout, and a minute more, for the link
+/// to kill it and answer.
 pub fn wait(action: &Action) -> Duration {
     match action {
-        Action::Shell { timeout_seconds, .. } => Duration::from_secs(*timeout_seconds) + ACTION_WAIT,
+        Action::Shell { timeout_seconds, lock_timeout_seconds, .. } => Duration::from_secs(*lock_timeout_seconds + *timeout_seconds) + ACTION_WAIT,
         _ => ACTION_WAIT,
     }
 }
@@ -193,8 +194,8 @@ mod tests {
     }
 
     #[test]
-    fn a_command_waits_for_its_own_timeout_and_a_minute() {
-        assert_eq!(wait(&Action::Shell { channel: 0, command: "x".into(), timeout_seconds: 120 }), Duration::from_secs(180));
+    fn a_command_waits_for_its_channel_its_own_timeout_and_a_minute() {
+        assert_eq!(wait(&Action::Shell { channel: 0, command: "x".into(), timeout_seconds: 120, lock_timeout_seconds: 30 }), Duration::from_secs(210));
         assert_eq!(wait(&Action::Screenshot), Duration::from_secs(60));
     }
 }

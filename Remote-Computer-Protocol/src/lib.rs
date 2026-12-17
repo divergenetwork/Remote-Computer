@@ -95,8 +95,9 @@ pub enum Direction {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
     /// A command, in the user's channel (rule 4): bash on Linux and macOS,
-    /// PowerShell on Windows.
-    Shell { channel: u16, command: String, timeout_seconds: u64 },
+    /// PowerShell on Windows. It waits for its channel at most
+    /// `lock_timeout_seconds`, and is not run past that.
+    Shell { channel: u16, command: String, timeout_seconds: u64, lock_timeout_seconds: u64 },
     /// The primary screen, scaled (rule 3).
     Screenshot,
     /// A click at a point, `count` times in a row.
@@ -186,7 +187,7 @@ mod tests {
     fn every_message_reads_back_as_written() {
         round(&FromLink::Hello(Hello { protocol: VERSION, link: "1.0.0".into(), os: "windows".into(), arch: "x86_64".into(), host: "desk".into(), screen: Some(Size { width: 2560, height: 1440 }) }));
         for action in [
-            Action::Shell { channel: 1, command: "ls".into(), timeout_seconds: 120 },
+            Action::Shell { channel: 1, command: "ls".into(), timeout_seconds: 120, lock_timeout_seconds: 120 },
             Action::Screenshot,
             Action::Click { x: 1, y: 2, button: Button::Right, count: 2 },
             Action::MoveMouse { x: 3, y: 4 },

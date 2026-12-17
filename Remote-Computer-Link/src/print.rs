@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn an_action_is_said_in_a_few_words() {
-        assert_eq!(described(&Action::Shell { channel: 1, command: "ls -la\n".into(), timeout_seconds: 120 }), "shell #1 · ls -la");
+        assert_eq!(described(&Action::Shell { channel: 1, command: "ls -la\n".into(), timeout_seconds: 120, lock_timeout_seconds: 120 }), "shell #1 · ls -la");
         assert_eq!(described(&Action::Click { x: 640, y: 360, button: Button::Left, count: 1 }), "click 640,360");
         assert_eq!(described(&Action::Click { x: 1, y: 2, button: Button::Right, count: 2 }), "double right click 1,2");
         assert_eq!(described(&Action::Scroll { x: 5, y: 6, direction: Direction::Down, amount: 3 }), "scroll down 3 at 5,6");

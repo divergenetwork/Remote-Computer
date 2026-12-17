@@ -21,7 +21,8 @@
 //!    environment. Nothing else is kept: a function, an alias, a variable
 //!    that is not exported, a process left running.
 //! 4. **A channel runs one command at a time**, in the order they came;
-//!    channels run beside each other.
+//!    channels run beside each other. A command waits for its channel at
+//!    most its `lock_timeout_seconds`, and past that is not run.
 //! 5. **The output is stdout and stderr together, in the order written**,
 //!    through one file and not a pipe, so a process the command leaves
 //!    running does not hold the call open. One longer than [`SHOWN`]
@@ -202,23 +203,29 @@ impl Shells {
     }
 
     /// Run `command` on `user`'s channel `channel`, for `timeout_seconds` at
-    /// most (from 1 to an hour), and answer how it went.
-    pub async fn run(&self, user: &str, channel: u16, command: &str, timeout_seconds: u64) -> Outcome {
-        match self.shell(user, channel, command, timeout_seconds).await {
+    /// most (from 1 to an hour), once the channel is free, waiting for it
+    /// `lock_timeout_seconds` at most (from 1 to an hour); and answer how it
+    /// went.
+    pub async fn run(&self, user: &str, channel: u16, command: &str, timeout_seconds: u64, lock_timeout_seconds: u64) -> Outcome {
+        match self.shell(user, channel, command, timeout_seconds, lock_timeout_seconds).await {
             Ok(shelled) => Outcome::Shell(shelled),
             Err(why) => Outcome::Error(why),
         }
     }
 
     /// [`Shells::run`], with its failure as a sentence.
-    async fn shell(&self, user: &str, channel: u16, command: &str, timeout_seconds: u64) -> Result<Shelled, String> {
+    async fn shell(&self, user: &str, channel: u16, command: &str, timeout_seconds: u64, lock_timeout_seconds: u64) -> Result<Shelled, String> {
         if command.trim().is_empty() {
             return Err("The command is empty, so nothing was run.".to_string());
         }
         let seconds = timeout_seconds.clamp(1, LONGEST);
         // Rule 4.
+        let wait = lock_timeout_seconds.clamp(1, LONGEST);
+        let number = channel;
         let channel = self.channel(user, channel);
-        let mut channel = channel.lock().await;
+        let Ok(mut channel) = tokio::time::timeout(Duration::from_secs(wait), channel.lock()).await else {
+            return Err(format!("channel {number} was still running another command after {wait} seconds, so this one was not run: wait longer with `lock_timeout_seconds`, or run it on another channel"));
+        };
         // Rule 2.
         let (before, gone) = match &channel.directory {
             Some(kept) if kept.is_dir() => (kept.clone(), None),
@@ -568,7 +575,7 @@ mod tests {
         }
 
         async fn go(shells: &Shells, user: &str, channel: u16, command: &str, seconds: u64) -> Shelled {
-            match shells.run(user, channel, command, seconds).await {
+            match shells.run(user, channel, command, seconds, 60).await {
                 Outcome::Shell(shelled) => shelled,
                 other => panic!("{command}: {other:?}"),
             }
@@ -630,6 +637,24 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_command_that_waits_too_long_for_its_channel_is_not_run() {
+            let (shells, _folder) = fresh("lock");
+            let shells = Arc::new(shells);
+            let holding = tokio::spawn({
+                let shells = shells.clone();
+                async move { shells.run("u", 4, SLEEP, 3, 60).await }
+            });
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            match shells.run("u", 4, SHOW, 60, 1).await {
+                Outcome::Error(why) => assert!(why.contains("channel 4") && why.contains("lock_timeout_seconds"), "{why}"),
+                other => panic!("it ran: {other:?}"),
+            }
+            // Another user's channel 4 is free.
+            go(&shells, "v", 4, SHOW, 60).await;
+            let _ = holding.await;
+        }
+
+        #[tokio::test]
         async fn a_timeout_kills_the_command_and_keeps_what_was_kept() {
             let (shells, folder) = fresh("timeout");
             let sub = folder.join("sub");
@@ -647,7 +672,7 @@ mod tests {
         #[tokio::test]
         async fn an_empty_command_is_refused() {
             let (shells, folder) = fresh("empty");
-            assert!(matches!(shells.run("u", 0, "  \n", 60).await, Outcome::Error(_)));
+            assert!(matches!(shells.run("u", 0, "  \n", 60, 60).await, Outcome::Error(_)));
             std::fs::remove_dir_all(&folder).ok();
         }
     }

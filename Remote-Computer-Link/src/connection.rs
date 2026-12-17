@@ -197,7 +197,7 @@ fn answer(request: Request, screen: Screen, shells: Arc<Shells>, answers: mpsc::
         let (asked, asker) = (action.clone(), user.clone());
         let work = tokio::spawn(async move {
             match action {
-                Action::Shell { channel, command, timeout_seconds } => shells.run(&user, channel, &command, timeout_seconds).await,
+                Action::Shell { channel, command, timeout_seconds, lock_timeout_seconds } => shells.run(&user, channel, &command, timeout_seconds, lock_timeout_seconds).await,
                 action => screen.act(action).await,
             }
         });
@@ -247,7 +247,7 @@ mod tests {
         assert_eq!((hello.protocol, hello.link.as_str(), hello.os.as_str()), (VERSION, env!("CARGO_PKG_VERSION"), std::env::consts::OS));
         // A request that does not read is ignored; the next is answered.
         socket.send(Message::text("{\"not\": \"a request\"}")).await.expect("sent");
-        let request = Request { id: 7, user: "agent Test".into(), action: Action::Shell { channel: 3, command: "echo linked".into(), timeout_seconds: 60 } };
+        let request = Request { id: 7, user: "agent Test".into(), action: Action::Shell { channel: 3, command: "echo linked".into(), timeout_seconds: 60, lock_timeout_seconds: 60 } };
         socket.send(Message::text(serde_json::to_string(&request).expect("JSON"))).await.expect("sent");
         let answer = loop {
             match socket.next().await {

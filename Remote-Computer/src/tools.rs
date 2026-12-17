@@ -24,10 +24,12 @@ use crate::failure::{Failure, refused};
 use crate::server::State;
 use crate::store;
 
-/// A command's timeout when none is given, in seconds.
+/// A command's timeout, and its wait for its channel, when none is given,
+/// in seconds.
 const TIMEOUT_DEFAULT: u64 = 120;
 
-/// The longest a command's timeout may be, in seconds.
+/// The longest a command's timeout, or its wait for its channel, may be,
+/// in seconds.
 const TIMEOUT_MAX: u64 = 3600;
 
 /// The most text `type_text` types at once, in characters.
@@ -47,16 +49,24 @@ pub struct Nothing {}
 pub struct Shell {
     /// The computer, by its name.
     pub computer: String,
-    /// Your shell channel, 0 to 65535: each keeps its own working directory
-    /// and exported variables from one command to the next. 0 when left out.
-    #[serde(default)]
-    pub channel: u16,
-    /// The command: bash on Linux and macOS, PowerShell on Windows.
+    /// The command, as the computer's shell reads it (bash on Linux and
+    /// macOS, PowerShell on Windows): anything a line of a shell may be,
+    /// with pipes, redirections and several lines.
     pub command: String,
-    /// How long the command may run before it is killed, in seconds: 1 to
-    /// 3600. 120 when left out.
+    /// The channel the command runs on, from 0 to 65535: a shell of its
+    /// own, with its own working directory and exported environment kept.
+    /// A channel runs one command at a time, and channels run beside each
+    /// other. Your channels are yours alone.
+    pub channel: u16,
+    /// How long the command may run, in seconds, before it and everything
+    /// it started are killed. Absent, 120. At most 3600.
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
+    /// How long to wait, in seconds, for the channel, where another command
+    /// is running on it. Absent, 120. At most 3600. A call that has waited
+    /// this long is refused, and its command is not run.
+    #[serde(default)]
+    pub lock_timeout_seconds: Option<u64>,
 }
 
 /// A computer.
@@ -157,7 +167,7 @@ pub struct PressKey {
 pub fn all() -> Vec<Tool> {
     vec![
         tool::<Nothing>("list_computers", "The computers you may use: each one's name, whether it is online now, its operating system, and the size of its screenshots."),
-        tool::<Shell>("shell", "Run one command on a computer: bash on Linux and macOS, PowerShell on Windows. Answers what it wrote (stdout and stderr together, its middle cut past 30000 characters), its exit code and the working directory after it. `cd` and exported variables carry over to your next command in the same channel."),
+        tool::<Shell>("shell", "Run one command on a computer: bash on Linux and macOS, PowerShell on Windows. Answers what it wrote (stdout and stderr together, its middle cut past 30000 characters), its exit code and the working directory after it. `cd` and exported variables carry over to your next command in the same channel, and your channels are yours alone."),
         tool::<Screenshot>("screenshot", "See a computer's screen, scaled to at most 1280 pixels wide. Every x and y the other tools take is a pixel of this image."),
         tool::<Click>("click", "Click at a pixel of the screenshot."),
         tool::<MoveMouse>("move_mouse", "Move the pointer to a pixel of the screenshot, as to hover."),
@@ -172,6 +182,16 @@ pub fn all() -> Vec<Tool> {
 fn tool<P: JsonSchema>(name: &'static str, description: &'static str) -> Tool {
     let schema = serde_json::to_value(schemars::schema_for!(P)).ok().and_then(|value| value.as_object().cloned()).unwrap_or_default();
     Tool::new(name, description, Arc::new(schema))
+}
+
+/// A number of seconds: [`TIMEOUT_DEFAULT`] where absent, else 1 to
+/// [`TIMEOUT_MAX`].
+fn within(name: &str, asked: Option<u64>) -> Result<u64, Failure> {
+    match asked {
+        None => Ok(TIMEOUT_DEFAULT),
+        Some(seconds) if (1..=TIMEOUT_MAX).contains(&seconds) => Ok(seconds),
+        Some(seconds) => Err(Failure::Parameters(format!("`{name}` is from 1 to {TIMEOUT_MAX}, and {seconds} is not"))),
+    }
 }
 
 /// The call's arguments, read as the tool's parameters.
@@ -191,11 +211,9 @@ pub async fn call(state: &State, user: &User, name: &str, arguments: JsonObject)
             if shell.command.trim().is_empty() {
                 return Err(Failure::Parameters("`command` is empty".to_string()));
             }
-            let timeout_seconds = shell.timeout_seconds.unwrap_or(TIMEOUT_DEFAULT);
-            if !(1..=TIMEOUT_MAX).contains(&timeout_seconds) {
-                return Err(Failure::Parameters(format!("`timeout_seconds` is 1 to {TIMEOUT_MAX}")));
-            }
-            (shell.computer, Action::Shell { channel: shell.channel, command: shell.command, timeout_seconds })
+            let timeout_seconds = within("timeout_seconds", shell.timeout_seconds)?;
+            let lock_timeout_seconds = within("lock_timeout_seconds", shell.lock_timeout_seconds)?;
+            (shell.computer, Action::Shell { channel: shell.channel, command: shell.command, timeout_seconds, lock_timeout_seconds })
         }
         "screenshot" => (parameters::<Screenshot>(arguments)?.computer, Action::Screenshot),
         "click" => {
@@ -306,8 +324,11 @@ mod tests {
 
     #[test]
     fn the_parameters_take_their_defaults_and_refuse_strangers() {
-        let shell: Shell = parameters(json!({"computer": "desk", "command": "ls"}).as_object().cloned().expect("an object")).expect("parsed");
-        assert_eq!((shell.channel, shell.timeout_seconds), (0, None));
+        let shell: Shell = parameters(json!({"computer": "desk", "command": "ls", "channel": 0}).as_object().cloned().expect("an object")).expect("parsed");
+        assert_eq!((shell.channel, shell.timeout_seconds, shell.lock_timeout_seconds), (0, None, None));
+        assert!(parameters::<Shell>(json!({"computer": "desk", "command": "ls"}).as_object().cloned().expect("an object")).is_err(), "the channel is required");
+        assert_eq!(within("lock_timeout_seconds", None).expect("the default"), 120);
+        assert!(within("lock_timeout_seconds", Some(3601)).is_err() && within("timeout_seconds", Some(0)).is_err());
         let click: Click = parameters(json!({"computer": "desk", "x": 1, "y": 2}).as_object().cloned().expect("an object")).expect("parsed");
         assert_eq!(click.button, Button::Left);
         assert!(parameters::<Screenshot>(json!({"computer": "desk", "zoom": 2}).as_object().cloned().expect("an object")).is_err());
