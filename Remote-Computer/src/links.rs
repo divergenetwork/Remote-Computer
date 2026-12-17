@@ -15,21 +15,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use remote_computer_protocol::{Action, Answer, Hello, Outcome, Request};
+use remote_computer_protocol::{Action, Answer, Hello, Outcome, Request, Step};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::failure::Failure;
 
-/// The longest any action but a command waits for its answer.
+/// The longest anything waits for its answer, beyond what it holds the
+/// computer for.
 const ACTION_WAIT: Duration = Duration::from_secs(60);
+
+/// What each of the computer's actions adds to the wait.
+const STEP_WAIT: Duration = Duration::from_secs(5);
 
 /// How long `action` may wait for its answer: rule 2. A command waits for
 /// its channel, then for its own timeout, and a minute more, for the link
-/// to kill it and answer.
+/// to kill it and answer. The computer's actions wait for each `wait` and
+/// `hold_key`, [`STEP_WAIT`] for each action, and a minute more.
 pub fn wait(action: &Action) -> Duration {
     match action {
         Action::Shell { timeout_seconds, lock_timeout_seconds, .. } => Duration::from_secs(*lock_timeout_seconds + *timeout_seconds) + ACTION_WAIT,
-        _ => ACTION_WAIT,
+        Action::Computer { steps } => Duration::from_secs_f64(steps.iter().map(Step::holds).sum::<f64>()) + STEP_WAIT * steps.len() as u32 + ACTION_WAIT,
     }
 }
 
@@ -152,7 +157,7 @@ mod tests {
     use super::*;
 
     fn hello() -> Hello {
-        Hello { protocol: remote_computer_protocol::VERSION, link: "1.0.0".into(), os: "linux".into(), arch: "x86_64".into(), host: "box".into(), screen: None }
+        Hello { protocol: remote_computer_protocol::VERSION, link: "1.0.0".into(), os: "linux".into(), arch: "x86_64".into(), host: "box".into(), desktop: None, monitors: 0 }
     }
 
     #[tokio::test]
@@ -161,18 +166,18 @@ mod tests {
         let (link, mut requests) = links.open(1, hello());
         let asking = tokio::spawn({
             let links = links.clone();
-            async move { links.ask(1, "box", "agent t#0".into(), Action::Screenshot).await }
+            async move { links.ask(1, "box", "agent t#0".into(), Action::Computer { steps: vec![Step::Screenshot] }).await }
         });
         let request: Request = serde_json::from_str(&requests.recv().await.expect("a request")).expect("a request");
         assert_eq!(request.user, "agent t#0");
-        answered(&link, Answer { id: request.id, outcome: Outcome::Done("ok".into()) });
-        assert_eq!(asking.await.expect("joined").expect("answered"), Outcome::Done("ok".into()));
+        answered(&link, Answer { id: request.id, outcome: Outcome::Error("ok".into()) });
+        assert_eq!(asking.await.expect("joined").expect("answered"), Outcome::Error("ok".into()));
     }
 
     #[tokio::test]
     async fn a_computer_not_linked_is_offline() {
         let links = Links::default();
-        assert!(matches!(links.ask(1, "box", "u".into(), Action::Screenshot).await, Err(Failure::Offline(_))));
+        assert!(matches!(links.ask(1, "box", "u".into(), Action::Computer { steps: vec![Step::Screenshot] }).await, Err(Failure::Offline(_))));
     }
 
     #[tokio::test]
@@ -181,7 +186,7 @@ mod tests {
         let (old, mut requests) = links.open(1, hello());
         let asking = tokio::spawn({
             let links = links.clone();
-            async move { links.ask(1, "box", "u".into(), Action::Screenshot).await }
+            async move { links.ask(1, "box", "u".into(), Action::Computer { steps: vec![Step::Screenshot] }).await }
         });
         requests.recv().await.expect("a request");
         let (new, _requests) = links.open(1, hello());
@@ -196,6 +201,7 @@ mod tests {
     #[test]
     fn a_command_waits_for_its_channel_its_own_timeout_and_a_minute() {
         assert_eq!(wait(&Action::Shell { channel: 0, command: "x".into(), timeout_seconds: 120, lock_timeout_seconds: 30 }), Duration::from_secs(210));
-        assert_eq!(wait(&Action::Screenshot), Duration::from_secs(60));
+        assert_eq!(wait(&Action::Computer { steps: vec![Step::Screenshot] }), Duration::from_secs(65));
+        assert_eq!(wait(&Action::Computer { steps: vec![Step::Wait { duration: 10.0 }, Step::Screenshot] }), Duration::from_secs(80));
     }
 }

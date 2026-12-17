@@ -44,7 +44,7 @@ impl RemoteComputer {
 const INSTRUCTIONS: &str = "Use real computers that their owners have linked to Remote-Computer: run commands in their shells, and see and work their screens. \
 `list_computers` says which computers you may use, and whether each is online now. \
 `shell` runs one command; its working directory and exported variables carry over to your next command in the same `channel`, and no one else shares your channels. \
-`screenshot` shows the screen. Every `x` and `y` you give is a pixel of the screenshot, so take one before you point at anything, and another after acting to see what happened.";
+`use_computer` works the screen, mouse and keyboard with a list of actions, run in order, as Claude's computer toolset has them. A `screenshot` is the whole desktop, every monitor; every coordinate is a pixel of it, so take one before you point at anything. `zoom` a region to read what is small. End with a `screenshot` to see what happened.";
 
 impl ServerHandler for RemoteComputer {
     fn get_info(&self) -> ServerConfig {

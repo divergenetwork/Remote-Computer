@@ -16,8 +16,9 @@
 //!    connection heard nothing from for [`SILENCE`] is taken as dropped.
 //! 5. **Requests run beside each other**, each in a task of its own; their
 //!    answers go back through the connection's one writer. A request that
-//!    does not read is said, and ignored. Screen actions are done one at a
-//!    time ([`crate::screen`]), and shell commands as [`crate::shell`] says.
+//!    does not read is said, and ignored. The computer's lists of steps are
+//!    done one list at a time ([`crate::screen`]), and shell commands as
+//!    [`crate::shell`] says.
 //! 6. **Every request is answered**, even where what does it fails or
 //!    panics, unless the connection it came on is gone.
 
@@ -95,7 +96,8 @@ pub async fn run(options: Options, screen: Screen, shells: Shells) -> i32 {
 
 /// What the link says of itself and the computer: the protocol's rule 1.
 async fn hello(screen: &Screen) -> Hello {
-    Hello { protocol: VERSION, link: env!("CARGO_PKG_VERSION").to_string(), os: std::env::consts::OS.to_string(), arch: std::env::consts::ARCH.to_string(), host: host(), screen: screen.size().await }
+    let (desktop, monitors) = screen.desktop().await;
+    Hello { protocol: VERSION, link: env!("CARGO_PKG_VERSION").to_string(), os: std::env::consts::OS.to_string(), arch: std::env::consts::ARCH.to_string(), host: host(), desktop, monitors }
 }
 
 /// The computer's name for itself.
@@ -189,21 +191,30 @@ async fn session(options: &Options, screen: &Screen, shells: &Arc<Shells>) -> En
 }
 
 /// Do what `request` asks, in a task of its own, and send its answer to
-/// `answers`: rules 5 and 6.
+/// `answers`: rules 5 and 6. A shell command is printed here; the steps of
+/// the computer are printed by the desk, each as it begins.
 fn answer(request: Request, screen: Screen, shells: Arc<Shells>, answers: mpsc::UnboundedSender<Answer>) {
-    print::action(&request.user, &request.action);
+    if let Action::Shell { channel, command, .. } = &request.action {
+        print::shell(&request.user, *channel, command);
+    }
     tokio::spawn(async move {
         let Request { id, user, action } = request;
-        let (asked, asker) = (action.clone(), user.clone());
+        let (asker, channel) = (user.clone(), match &action {
+            Action::Shell { channel, .. } => Some(*channel),
+            Action::Computer { .. } => None,
+        });
         let work = tokio::spawn(async move {
             match action {
                 Action::Shell { channel, command, timeout_seconds, lock_timeout_seconds } => shells.run(&user, channel, &command, timeout_seconds, lock_timeout_seconds).await,
-                action => screen.act(action).await,
+                Action::Computer { steps } => screen.computer(&user, steps).await.map_or_else(Outcome::Error, Outcome::Computer),
             }
         });
         let outcome = work.await.unwrap_or_else(|_| Outcome::Error("The link failed while doing it.".to_string()));
         if let Outcome::Error(why) = &outcome {
-            print::failed(&asker, &asked, why);
+            match channel {
+                Some(channel) => print::shell_failed(&asker, channel, why),
+                None => print::note(&format!("{} · the computer's steps failed: {}", print::clean(&asker), print::clean(why))),
+            }
         }
         let _ = answers.send(Answer { id, outcome });
     });

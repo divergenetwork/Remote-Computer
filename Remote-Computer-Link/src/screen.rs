@@ -1,40 +1,46 @@
-//! The screen: screenshots of it, and the mouse and keyboard on it.
+//! The screen: the whole desktop, seen and used by the steps of Claude's
+//! computer toolset (the protocol's [`Step`]).
 //!
 //! The rules:
 //!
-//! 1. **One thing at a time on the screen**: every screenshot and every input
-//!    is done by the one desk ([`Desk::serve`]), in the order asked, on the
-//!    program's main thread, where macOS wants its keyboard and display
-//!    calls made. Shell commands run beside them.
-//! 2. **The screen is the primary monitor, measured in the pointer's units**
-//!    ([`Desk::screen`]): its size is what the hello says and what every
-//!    point is mapped onto, by [`to_screen`] (the protocol's rule 3).
+//! 1. **One list of steps at a time**: every [`Action::Computer`] is done by
+//!    the one desk ([`Desk::serve`]), its steps in order, holding the screen
+//!    for the whole list, on the program's main thread, where macOS wants
+//!    its keyboard and display calls made. Shell commands run beside it.
+//! 2. **The screen is the whole desktop** (the protocol's rule 3): every
+//!    monitor, at its place, in the pointer's own coordinates, composed into
+//!    one picture, and the gaps between monitors black. Its geometry is read
+//!    again at every list of steps, since monitors come and go.
 //!    - **Windows**: the link makes itself per-monitor DPI aware before
-//!      anything else ([`crate::main`]), so the pointer is moved in physical
-//!      pixels, and the monitor's size (`dmPelsWidth`) and its capture are
-//!      physical pixels too. With display scaling at 150%, a 2560-wide
-//!      screen is 2560, not 1707.
-//!    - **macOS**: the pointer is moved in points, and the monitor's size
-//!      (`CGDisplayBounds`) is in points; its capture is in pixels, twice as
-//!      wide on a Retina display. The capture is scaled to the points' size
-//!      (or less), so a point of the screenshot is a point of the screen.
-//!    - **Linux (X11)**: pixels throughout. The pointer's coordinates are of
-//!      the whole X screen, so the primary monitor's position is added.
+//!      anything else ([`crate::main`]), so the pointer's coordinates, each
+//!      monitor's place and size (`dmPosition`, `dmPelsWidth`) and its
+//!      capture are all physical pixels, whatever each monitor's scaling.
+//!      The pointer is put with `SetCursorPos`, which reaches every monitor.
+//!    - **macOS**: the pointer's coordinates are points, as each monitor's
+//!      place and size are (`CGDisplayBounds`); each monitor's capture is in
+//!      pixels (twice as wide on a Retina display) and is scaled to its size
+//!      in points before it is placed, so monitors of mixed scaling compose
+//!      into one space of points.
+//!    - **Linux (X11)**: the X screen's pixels throughout; where xcap divides
+//!      a monitor's place by the desktop's scaling (`Xft.dpi`), it is
+//!      multiplied back. On Wayland the pointer reaches only what XWayland
+//!      shows, and the screen is captured through the desktop portal.
 //!
-//!    The screenshot is always the capture resized to [`scaled`] of that
-//!    size, whatever the capture's own size, so the two agree however a
-//!    platform counts.
-//! 3. **A screenshot is a PNG**, its alpha dropped, scaled with a triangle
-//!    filter, in base64.
-//! 4. **The mouse goes where it acts**: a click, a scroll and a drag first
-//!    move the pointer to their point. A click is 1 to 3 clicks in a row; a
-//!    scroll of 0 notches is 3.
-//! 5. **Keys pressed together** ([`parse`]): modifiers are pressed in order,
-//!    the key is clicked, and the modifiers are released in reverse, even
-//!    where a press failed.
+//!    In each, a capture of any size is scaled to its monitor's size in the
+//!    pointer's units, so the picture and the pointer always agree.
+//! 3. **A screenshot is the desktop scaled** with [`scaled`]; a **zoom** is a
+//!    region of the screenshot, taken from the desktop at its own resolution
+//!    and scaled to the same limits. Both are PNGs, alpha dropped, scaled
+//!    with a triangle filter, in base64. Coordinates are the screenshot's,
+//!    mapped with [`to_desktop`] and back with [`to_screenshot`].
+//! 4. **The first step that fails ends the list**: its answer is
+//!    [`Stepped::Error`], after an answer for each step before it.
+//! 5. **Keys held stay held only for their step**: a click's or a scroll's
+//!    modifiers (its `text`), a key combination's, a `hold_key`'s, are let go
+//!    in reverse order of pressing, even where a step fails.
 //! 6. **A failure is an answer, never a crash**: an error of the system's is
-//!    [`Outcome::Error`], and a panic in a platform library is caught, and
-//!    answered as one.
+//!    a sentence, and a panic in a platform library is caught, and answered
+//!    as one.
 
 use std::io::Cursor;
 use std::panic::AssertUnwindSafe;
@@ -42,22 +48,25 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use enigo::{Axis, Coordinate, Direction as Press, Enigo, Key, Keyboard as _, Mouse as _, Settings};
-use remote_computer_protocol::{Action, Button, Direction, Outcome, Shot, Size, scaled, to_screen};
+use enigo::{Axis, Coordinate as Units, Direction as Press, Enigo, Key, Keyboard as _, Mouse as _, Settings};
+use image::{Rgba, RgbaImage};
+use remote_computer_protocol::{Coordinate, Desktop, Direction, LONGEST_HOLD, Shot, Size, Step, Stepped, scaled, to_desktop, to_screenshot};
 use tokio::sync::oneshot;
 
-/// The notches a scroll of no amount turns: rule 4.
-const NOTCHES: u32 = 3;
+use crate::print;
 
 /// How many steps a drag moves in, between its two points.
 const STEPS: u32 = 12;
 
+/// The most notches a scroll turns, and the most times a key is pressed.
+const MOST: u32 = 100;
+
 /// What the desk is asked.
 enum Job {
-    /// The screen's size, where there is one.
-    Size(oneshot::Sender<Option<Size>>),
-    /// An action of the screen's, and its answer.
-    Act(Action, oneshot::Sender<Outcome>),
+    /// The desktop, where there is one, and how many monitors make it.
+    Desktop(oneshot::Sender<(Option<Desktop>, u32)>),
+    /// A list of steps, for a user, and their answers.
+    Computer(String, Vec<Step>, oneshot::Sender<Vec<Stepped>>),
 }
 
 /// The way to the desk, for the tasks that ask it something.
@@ -66,7 +75,7 @@ pub struct Screen {
     jobs: mpsc::Sender<Job>,
 }
 
-/// What does the screen's actions, one at a time: rule 1.
+/// What does the steps, one list at a time: rule 1.
 pub struct Desk {
     jobs: mpsc::Receiver<Job>,
     /// The input device, made at the first input and made again after a
@@ -81,21 +90,22 @@ pub fn desk() -> (Screen, Desk) {
 }
 
 impl Screen {
-    /// The primary screen's size, in the pointer's units (rule 2); `None`
-    /// where there is no screen to see.
-    pub async fn size(&self) -> Option<Size> {
+    /// The desktop, where the link can see one, and how many monitors make
+    /// it (rule 2).
+    pub async fn desktop(&self) -> (Option<Desktop>, u32) {
         let (answer, answered) = oneshot::channel();
-        self.jobs.send(Job::Size(answer)).ok()?;
-        answered.await.ok().flatten()
+        if self.jobs.send(Job::Desktop(answer)).is_err() {
+            return (None, 0);
+        }
+        answered.await.unwrap_or((None, 0))
     }
 
-    /// Do a screenshot or an input, and answer how it went.
-    pub async fn act(&self, action: Action) -> Outcome {
+    /// Do `steps` for `user`, in order, and answer each that ran; `Err`
+    /// where the screen is not served at all.
+    pub async fn computer(&self, user: &str, steps: Vec<Step>) -> Result<Vec<Stepped>, String> {
         let (answer, answered) = oneshot::channel();
-        if self.jobs.send(Job::Act(action, answer)).is_err() {
-            return Outcome::Error("The screen is not being served, so nothing was done.".to_string());
-        }
-        answered.await.unwrap_or_else(|_| Outcome::Error("The screen stopped before it answered.".to_string()))
+        self.jobs.send(Job::Computer(user.to_string(), steps, answer)).map_err(|_| "The screen is not being served, so nothing was done.".to_string())?;
+        answered.await.map_err(|_| "The screen stopped before it answered.".to_string())
     }
 }
 
@@ -104,195 +114,244 @@ impl Desk {
     pub fn serve(mut self) {
         while let Ok(job) = self.jobs.recv() {
             match job {
-                Job::Size(answer) => {
-                    let size = std::panic::catch_unwind(AssertUnwindSafe(|| self.screen().ok().map(|screen| screen.size))).ok().flatten();
-                    let _ = answer.send(size);
+                Job::Desktop(answer) => {
+                    let seen = std::panic::catch_unwind(|| monitors().ok()).ok().flatten().map(|monitors| (bounds(&monitors.iter().map(|(_, place)| *place).collect::<Vec<_>>()), monitors.len() as u32));
+                    let _ = answer.send(seen.unwrap_or((None, 0)));
                 }
-                Job::Act(action, answer) => {
-                    let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| self.act(action))) {
-                        Ok(Ok(outcome)) => outcome,
-                        Ok(Err(why)) => {
-                            // An input device that failed may be one that
-                            // went away: the next input makes it again.
-                            self.enigo = None;
-                            Outcome::Error(why)
-                        }
-                        Err(_) => {
-                            self.enigo = None;
-                            Outcome::Error("The screen's library failed while doing it, so it may be partly done.".to_string())
-                        }
-                    };
-                    let _ = answer.send(outcome);
+                Job::Computer(user, steps, answer) => {
+                    let _ = answer.send(self.computer(&user, &steps));
                 }
             }
         }
+    }
+
+    /// Every step, in order, until one fails: rule 4.
+    fn computer(&mut self, user: &str, steps: &[Step]) -> Vec<Stepped> {
+        let mut answers = Vec::with_capacity(steps.len());
+        for step in steps {
+            print::step(user, step);
+            let stepped = match std::panic::catch_unwind(AssertUnwindSafe(|| self.step(step))) {
+                Ok(Ok(stepped)) => stepped,
+                Ok(Err(why)) => {
+                    // An input device that failed may be one that went
+                    // away: the next input makes it again.
+                    self.enigo = None;
+                    Stepped::Error(why)
+                }
+                Err(_) => {
+                    self.enigo = None;
+                    Stepped::Error("The screen's library failed while doing it, so it may be partly done.".to_string())
+                }
+            };
+            let failed = matches!(stepped, Stepped::Error(_));
+            if let Stepped::Error(why) = &stepped {
+                print::step_failed(user, step, why);
+            }
+            answers.push(stepped);
+            if failed {
+                break;
+            }
+        }
+        answers
     }
 
     /// The input device.
     fn enigo(&mut self) -> Result<&mut Enigo, String> {
         if self.enigo.is_none() {
-            let enigo = Enigo::new(&Settings::default()).map_err(|error| format!("The mouse and keyboard could not be reached: {error}."))?;
+            // On Windows, a relative move is then sent as one, and not
+            // turned into an absolute move measured on the primary monitor
+            // alone, which would miss every other: see `put`.
+            let settings = Settings { windows_subject_to_mouse_speed_and_acceleration_level: true, ..Settings::default() };
+            let enigo = Enigo::new(&settings).map_err(|error| format!("The mouse and keyboard could not be reached: {error}."))?;
             self.enigo = Some(enigo);
         }
         self.enigo.as_mut().ok_or_else(|| "The mouse and keyboard could not be reached.".to_string())
     }
 
-    /// The primary screen: where it is and its size, in the pointer's units
-    /// (rule 2). From the primary monitor; where none can be read, the
-    /// pointer's own main display, at the origin.
-    fn screen(&mut self) -> Result<Place, String> {
-        match primary() {
-            Ok(monitor) => {
-                let (x, y) = (monitor.x().unwrap_or(0), monitor.y().unwrap_or(0));
-                let size = Size { width: monitor.width().map_err(|error| format!("The screen's width could not be read: {error}."))?, height: monitor.height().map_err(|error| format!("The screen's height could not be read: {error}."))? };
-                if size.width > 0 && size.height > 0 {
-                    return Ok(Place { x, y, size });
-                }
-                self.main_display()
+    /// A point of a screenshot, on the desktop as it is now.
+    fn point(&mut self, [x, y]: Coordinate) -> Result<(i32, i32), String> {
+        Ok(to_desktop(desktop()?, x, y))
+    }
+
+    /// The pointer put at a point of the desktop.
+    fn put(&mut self, (x, y): (i32, i32)) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn SetCursorPos(x: i32, y: i32) -> i32;
             }
-            Err(why) => self.main_display().map_err(|_| why),
+            // SAFETY: `SetCursorPos` takes two integers and touches no
+            // memory of the program's.
+            if unsafe { SetCursorPos(x, y) } == 0 {
+                return Err(format!("The pointer could not be put at {x},{y}: {}.", std::io::Error::last_os_error()));
+            }
+            // An input event too, a move of nothing, so that what watches
+            // the mouse's input sees it move, as with a button held for a
+            // drag. A move of nothing is not sped up by the mouse's speed.
+            let _ = self.enigo()?.move_mouse(0, 0, Units::Rel);
+            Ok(())
         }
+        #[cfg(not(windows))]
+        self.enigo()?.move_mouse(x, y, Units::Abs).map_err(failed("The pointer could not be moved"))
     }
 
-    /// The pointer's main display, at the origin.
-    fn main_display(&mut self) -> Result<Place, String> {
-        let (width, height) = self.enigo()?.main_display().map_err(|error| format!("The screen's size could not be read: {error}."))?;
-        let (width, height) = (u32::try_from(width).unwrap_or(0), u32::try_from(height).unwrap_or(0));
-        if width == 0 || height == 0 {
-            return Err("There is no screen to see.".to_string());
+    /// The pointer moved to a point of a screenshot, where one is given.
+    fn go(&mut self, coordinate: Option<Coordinate>) -> Result<(), String> {
+        if let Some(coordinate) = coordinate {
+            let point = self.point(coordinate)?;
+            self.put(point)?;
+            // A moment for the pointer to be seen there, as a hand's would
+            // be, before what it does there.
+            std::thread::sleep(Duration::from_millis(30));
         }
-        Ok(Place { x: 0, y: 0, size: Size { width, height } })
+        Ok(())
     }
 
-    /// A point of a screenshot, where the pointer goes for it.
-    fn point(&mut self, x: u32, y: u32) -> Result<(i32, i32), String> {
-        let place = self.screen()?;
-        let (x, y) = to_screen(place.size, x, y);
-        Ok((place.x.saturating_add(i32::try_from(x).unwrap_or(i32::MAX)), place.y.saturating_add(i32::try_from(y).unwrap_or(i32::MAX))))
-    }
-
-    /// The pointer moved to a point of a screenshot.
-    fn move_to(&mut self, x: u32, y: u32) -> Result<(), String> {
-        let (x, y) = self.point(x, y)?;
-        self.enigo()?.move_mouse(x, y, Coordinate::Abs).map_err(|error| format!("The pointer could not be moved: {error}."))
-    }
-
-    /// Do one action, and answer it: an error of the system's is `Err`.
-    fn act(&mut self, action: Action) -> Result<Outcome, String> {
-        match action {
-            Action::Shell { .. } => Ok(Outcome::Error("A shell command is not the screen's.".to_string())),
-            Action::Screenshot => self.screenshot().map(Outcome::Screenshot),
-            Action::Click { x, y, button, count } => {
-                let count = count.clamp(1, 3);
-                self.move_to(x, y)?;
-                // A moment for the pointer to be seen there, as a hand's
-                // would be, before the click.
-                std::thread::sleep(Duration::from_millis(30));
-                let which = match button {
-                    Button::Left => enigo::Button::Left,
-                    Button::Right => enigo::Button::Right,
-                    Button::Middle => enigo::Button::Middle,
-                };
-                for _ in 0..count {
-                    self.enigo()?.button(which, Press::Click).map_err(failed("The click could not be made"))?;
+    /// `keys` pressed in order, then `then` done, then the keys let go in
+    /// reverse, whatever `then` came to: rule 5.
+    fn holding<T>(&mut self, keys: &[Key], then: impl FnOnce(&mut Desk) -> Result<T, String>) -> Result<T, String> {
+        let mut pressed = Vec::new();
+        let mut result = Ok(());
+        for key in keys {
+            match self.enigo().and_then(|enigo| enigo.key(*key, Press::Press).map_err(failed("A key could not be pressed"))) {
+                Ok(()) => pressed.push(*key),
+                Err(why) => {
+                    result = Err(why);
+                    break;
                 }
-                let times = ["", "clicked", "double-clicked", "triple-clicked"][usize::from(count)];
-                let which = match button {
-                    Button::Left => "",
-                    Button::Right => " with the right button",
-                    Button::Middle => " with the middle button",
-                };
-                Ok(Outcome::Done(format!("{times} at {x},{y}{which}")))
             }
-            Action::MoveMouse { x, y } => {
-                self.move_to(x, y)?;
-                Ok(Outcome::Done(format!("moved the pointer to {x},{y}")))
+        }
+        let done = result.and_then(|()| then(self));
+        let mut released = Ok(());
+        for key in pressed.iter().rev() {
+            let release = self.enigo().and_then(|enigo| enigo.key(*key, Press::Release).map_err(failed("A key could not be let go")));
+            released = released.and(release);
+        }
+        let done = done?;
+        released?;
+        Ok(done)
+    }
+
+    /// A click of `button`, `count` times, at `coordinate` or where the
+    /// pointer is, with the modifiers in `text` held.
+    fn click(&mut self, button: enigo::Button, count: u32, coordinate: Option<Coordinate>, text: Option<&str>) -> Result<Stepped, String> {
+        let modifiers = modifiers(text)?;
+        self.go(coordinate)?;
+        self.holding(&modifiers, |desk| {
+            for _ in 0..count {
+                desk.enigo()?.button(button, Press::Click).map_err(failed("The click could not be made"))?;
             }
-            Action::Drag { from_x, from_y, to_x, to_y } => {
-                let (from, to) = (self.point(from_x, from_y)?, self.point(to_x, to_y)?);
-                let enigo = self.enigo()?;
-                enigo.move_mouse(from.0, from.1, Coordinate::Abs).map_err(failed("The pointer could not be moved"))?;
+            Ok(())
+        })?;
+        Ok(ok())
+    }
+
+    /// Do one step: rules 3 to 5. An error of the system's is `Err`.
+    fn step(&mut self, step: &Step) -> Result<Stepped, String> {
+        match step {
+            Step::Screenshot => {
+                let desktop = desktop()?;
+                Ok(Stepped::Image(picture(desktop, scaled(desktop.size()))?))
+            }
+            Step::Zoom { region } => {
+                let region = zoomed(desktop()?, *region)?;
+                Ok(Stepped::Image(picture(region, scaled(region.size()))?))
+            }
+            Step::LeftClick { coordinate, text } => self.click(enigo::Button::Left, 1, *coordinate, text.as_deref()),
+            Step::RightClick { coordinate, text } => self.click(enigo::Button::Right, 1, *coordinate, text.as_deref()),
+            Step::MiddleClick { coordinate, text } => self.click(enigo::Button::Middle, 1, *coordinate, text.as_deref()),
+            Step::DoubleClick { coordinate, text } => self.click(enigo::Button::Left, 2, *coordinate, text.as_deref()),
+            Step::TripleClick { coordinate, text } => self.click(enigo::Button::Left, 3, *coordinate, text.as_deref()),
+            Step::LeftClickDrag { start_coordinate, coordinate, text } => {
+                let modifiers = modifiers(text.as_deref())?;
+                let (from, to) = (self.point(*start_coordinate)?, self.point(*coordinate)?);
+                self.put(from)?;
                 std::thread::sleep(Duration::from_millis(30));
-                enigo.button(enigo::Button::Left, Press::Press).map_err(failed("The button could not be pressed"))?;
-                let mut moved = Ok(());
-                for step in 1..=STEPS {
-                    let between = |from: i32, to: i32| from + ((i64::from(to) - i64::from(from)) * i64::from(step) / i64::from(STEPS)) as i32;
-                    std::thread::sleep(Duration::from_millis(15));
-                    moved = enigo.move_mouse(between(from.0, to.0), between(from.1, to.1), Coordinate::Abs);
-                    if moved.is_err() {
-                        break;
+                self.holding(&modifiers, |desk| {
+                    desk.enigo()?.button(enigo::Button::Left, Press::Press).map_err(failed("The button could not be pressed"))?;
+                    let mut moved = Ok(());
+                    for step in 1..=STEPS {
+                        std::thread::sleep(Duration::from_millis(15));
+                        moved = desk.put(between(from, to, step, STEPS));
+                        if moved.is_err() {
+                            break;
+                        }
                     }
-                }
-                // The button is let go wherever the pointer is, so it is not
-                // left held.
-                let released = enigo.button(enigo::Button::Left, Press::Release);
-                moved.map_err(failed("The pointer could not be moved while dragging"))?;
-                released.map_err(failed("The button could not be let go"))?;
-                Ok(Outcome::Done(format!("dragged from {from_x},{from_y} to {to_x},{to_y}")))
+                    // The button is let go wherever the pointer is, so it is
+                    // not left held.
+                    let released = desk.enigo().and_then(|enigo| enigo.button(enigo::Button::Left, Press::Release).map_err(failed("The button could not be let go")));
+                    moved?;
+                    released
+                })?;
+                Ok(ok())
             }
-            Action::Scroll { x, y, direction, amount } => {
-                let notches = if amount == 0 { NOTCHES } else { amount };
-                self.move_to(x, y)?;
-                let length = i32::try_from(notches).unwrap_or(i32::MAX);
-                let (length, axis, said) = match direction {
-                    Direction::Up => (-length, Axis::Vertical, "up"),
-                    Direction::Down => (length, Axis::Vertical, "down"),
-                    Direction::Left => (-length, Axis::Horizontal, "left"),
-                    Direction::Right => (length, Axis::Horizontal, "right"),
+            Step::MouseMove { coordinate } => {
+                let point = self.point(*coordinate)?;
+                self.put(point)?;
+                Ok(ok())
+            }
+            Step::LeftMouseDown => {
+                self.enigo()?.button(enigo::Button::Left, Press::Press).map_err(failed("The button could not be pressed"))?;
+                Ok(ok())
+            }
+            Step::LeftMouseUp => {
+                self.enigo()?.button(enigo::Button::Left, Press::Release).map_err(failed("The button could not be let go"))?;
+                Ok(ok())
+            }
+            Step::CursorPosition => {
+                let (x, y) = self.enigo()?.location().map_err(failed("Where the pointer is could not be read"))?;
+                let (x, y) = to_screenshot(desktop()?, x, y);
+                Ok(Stepped::Done(format!("X={x}, Y={y}")))
+            }
+            Step::Scroll { scroll_direction, scroll_amount, coordinate, text } => {
+                let modifiers = modifiers(text.as_deref())?;
+                let notches = i32::try_from((*scroll_amount).clamp(1, MOST)).unwrap_or(1);
+                let (length, axis) = match scroll_direction {
+                    Direction::Up => (-notches, Axis::Vertical),
+                    Direction::Down => (notches, Axis::Vertical),
+                    Direction::Left => (-notches, Axis::Horizontal),
+                    Direction::Right => (notches, Axis::Horizontal),
                 };
-                self.enigo()?.scroll(length, axis).map_err(failed("The wheel could not be turned"))?;
-                Ok(Outcome::Done(format!("scrolled {said} {notches} notches at {x},{y}")))
+                self.go(*coordinate)?;
+                self.holding(&modifiers, |desk| desk.enigo()?.scroll(length, axis).map_err(failed("The wheel could not be turned")))?;
+                Ok(ok())
             }
-            Action::TypeText { text } => {
+            Step::Type { text } => {
                 if text.is_empty() {
-                    return Ok(Outcome::Error("The text is empty, so nothing was typed.".to_string()));
+                    return Err("The text is empty, so nothing was typed.".to_string());
                 }
-                self.enigo()?.text(&text).map_err(failed("The text could not be typed"))?;
-                Ok(Outcome::Done(format!("typed {} characters", text.chars().count())))
+                self.enigo()?.text(text).map_err(failed("The text could not be typed"))?;
+                Ok(ok())
             }
-            Action::PressKey { keys } => {
-                let (modifiers, key) = match parse(&keys) {
-                    Ok(parsed) => parsed,
-                    Err(why) => return Ok(Outcome::Error(why)),
-                };
-                let enigo = self.enigo()?;
-                let mut pressed = Vec::new();
-                let mut result = Ok(());
-                for modifier in &modifiers {
-                    result = enigo.key(*modifier, Press::Press);
-                    if result.is_err() {
-                        break;
-                    }
-                    pressed.push(*modifier);
+            Step::Key { text, repeat } => {
+                let (held, key) = parse(text)?;
+                for _ in 0..repeat.unwrap_or(1).clamp(1, MOST) {
+                    self.holding(&held, |desk| desk.enigo()?.key(key, Press::Click).map_err(failed("The key could not be pressed")))?;
                 }
-                if result.is_ok() {
-                    result = enigo.key(key, Press::Click);
-                }
-                let mut released = Ok(());
-                for modifier in pressed.iter().rev() {
-                    released = released.and(enigo.key(*modifier, Press::Release));
-                }
-                result.and(released).map_err(failed("The keys could not be pressed"))?;
-                Ok(Outcome::Done(format!("pressed {}", keys.trim())))
+                Ok(ok())
+            }
+            Step::HoldKey { text, duration } => {
+                let (mut keys, key) = parse(text)?;
+                keys.push(key);
+                let duration = seconds(*duration);
+                self.holding(&keys, |_| {
+                    std::thread::sleep(duration);
+                    Ok(())
+                })?;
+                Ok(ok())
+            }
+            Step::Wait { duration } => {
+                std::thread::sleep(seconds(*duration));
+                Ok(ok())
             }
         }
     }
+}
 
-    /// The primary screen, captured and scaled: rules 2 and 3.
-    fn screenshot(&mut self) -> Result<Shot, String> {
-        let monitor = primary()?;
-        let captured = monitor.capture_image().map_err(|error| format!("The screen could not be captured: {error}."))?;
-        if captured.width() == 0 || captured.height() == 0 {
-            return Err("The screen was captured empty.".to_string());
-        }
-        let screen = self.screen().map(|place| place.size).unwrap_or(Size { width: captured.width(), height: captured.height() });
-        let size = scaled(screen);
-        let image = image::DynamicImage::ImageRgba8(captured);
-        let image = if (image.width(), image.height()) == (size.width, size.height) { image } else { image.resize_exact(size.width, size.height, image::imageops::FilterType::Triangle) };
-        let mut png = Vec::new();
-        image.to_rgb8().write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).map_err(|error| format!("The screenshot could not be made a PNG: {error}."))?;
-        Ok(Shot { png: base64::engine::general_purpose::STANDARD.encode(png), size })
-    }
+/// A step's answer where it was done and has nothing to say.
+fn ok() -> Stepped {
+    Stepped::Done("OK".to_string())
 }
 
 /// An input error, as a sentence that begins with `what`.
@@ -300,25 +359,183 @@ fn failed(what: &'static str) -> impl Fn(enigo::InputError) -> String {
     move |error| format!("{what}: {error}.")
 }
 
-/// Where the primary screen is, in the pointer's units, and its size.
-#[derive(Debug, Clone, Copy)]
-struct Place {
-    x: i32,
-    y: i32,
-    size: Size,
+/// A `wait`'s or a `hold_key`'s seconds, as a duration: from none to
+/// [`LONGEST_HOLD`], and none for one that is not a number.
+fn seconds(duration: f64) -> Duration {
+    Duration::from_secs_f64(if duration.is_finite() { duration.clamp(0.0, LONGEST_HOLD) } else { 0.0 })
 }
 
-/// The primary monitor; where none says it is, the first.
-fn primary() -> Result<xcap::Monitor, String> {
-    let monitors = xcap::Monitor::all().map_err(|error| format!("The screens could not be listed: {error}."))?;
-    let first = monitors.iter().position(|monitor| monitor.is_primary().unwrap_or(false)).unwrap_or(0);
-    monitors.into_iter().nth(first).ok_or_else(|| "There is no screen to see.".to_string())
+/// The point `step` of `steps` of the way from `from` to `to`.
+fn between(from: (i32, i32), to: (i32, i32), step: u32, steps: u32) -> (i32, i32) {
+    let at = |from: i32, to: i32| (i64::from(from) + (i64::from(to) - i64::from(from)) * i64::from(step) / i64::from(steps)) as i32;
+    (at(from.0, to.0), at(from.1, to.1))
 }
 
-/// Keys pressed together, as `ctrl+shift+t`, `enter`, `alt+tab` or `a`: the
-/// modifiers, in order, and the key. Names are of any case, and `_`, `-` and
-/// spaces in them are ignored (`page_down`, `PageDown`); a single character
-/// is itself, a letter in lower case (with `shift` for an upper one).
+/// Every monitor, and its place on the desktop, in the pointer's units:
+/// rule 2.
+fn monitors() -> Result<Vec<(xcap::Monitor, Desktop)>, String> {
+    let monitors = xcap::Monitor::all().map_err(|error| format!("The monitors could not be listed: {error}."))?;
+    let mut placed = Vec::with_capacity(monitors.len());
+    for monitor in monitors {
+        let place = (|| Some(Desktop { x: monitor.x().ok()?, y: monitor.y().ok()?, width: monitor.width().ok()?, height: monitor.height().ok()? }))();
+        // On X11, xcap divides a monitor's place by the desktop's scaling
+        // (`Xft.dpi`), and the pointer's coordinates are the X screen's
+        // pixels, undivided.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let place = place.map(|place| if std::env::var_os("WAYLAND_DISPLAY").is_none() { undivided(place, monitor.scale_factor().unwrap_or(1.0)) } else { place });
+        if let Some(place) = place.filter(|place| place.width > 0 && place.height > 0) {
+            placed.push((monitor, place));
+        }
+    }
+    if placed.is_empty() {
+        return Err("There is no screen to see.".to_string());
+    }
+    Ok(placed)
+}
+
+/// A monitor's place as xcap says it on X11, divided by the desktop's
+/// scaling `factor`, as the X screen's pixels again.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn undivided(place: Desktop, factor: f32) -> Desktop {
+    if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() < f32::EPSILON {
+        return place;
+    }
+    let times = |value: f64| (value * f64::from(factor)).round();
+    Desktop { x: times(f64::from(place.x)) as i32, y: times(f64::from(place.y)) as i32, width: times(f64::from(place.width)) as u32, height: times(f64::from(place.height)) as u32 }
+}
+
+/// The desktop as it is now: rule 2.
+fn desktop() -> Result<Desktop, String> {
+    let monitors = monitors()?;
+    bounds(&monitors.iter().map(|(_, place)| *place).collect::<Vec<_>>()).ok_or_else(|| "There is no screen to see.".to_string())
+}
+
+/// The smallest rectangle holding every one of `places`; `None` for none.
+pub fn bounds(places: &[Desktop]) -> Option<Desktop> {
+    let left = places.iter().map(|place| i64::from(place.x)).min()?;
+    let top = places.iter().map(|place| i64::from(place.y)).min()?;
+    let right = places.iter().map(|place| i64::from(place.x) + i64::from(place.width)).max()?;
+    let bottom = places.iter().map(|place| i64::from(place.y) + i64::from(place.height)).max()?;
+    Some(Desktop { x: i32::try_from(left).ok()?, y: i32::try_from(top).ok()?, width: u32::try_from(right - left).ok()?, height: u32::try_from(bottom - top).ok()? })
+}
+
+/// Where a part of one monitor goes in a picture of a region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    /// Which monitor, of those given.
+    pub monitor: usize,
+    /// The part of the monitor, from its own top left corner, in the
+    /// pointer's units.
+    pub part: Desktop,
+    /// Where it goes in the picture, in the picture's pixels.
+    pub into: Desktop,
+}
+
+/// Where each monitor of `places` that `region` shows goes, in a picture of
+/// `region` of the size `picture`. Two monitors that touch on the desktop
+/// touch in the picture, and the parts no monitor covers are left out.
+pub fn placements(places: &[Desktop], region: Desktop, picture: Size) -> Vec<Placement> {
+    if region.width == 0 || region.height == 0 || picture.width == 0 || picture.height == 0 {
+        return Vec::new();
+    }
+    // A coordinate of the desktop, as one of the picture: the same rounding
+    // for a monitor's end as for its neighbour's start.
+    let across = |value: i64, origin: i32, from: u32, to: u32| ((value - i64::from(origin)) * i64::from(to) / i64::from(from)) as i32;
+    let mut placed = Vec::new();
+    for (monitor, place) in places.iter().enumerate() {
+        let left = i64::from(place.x).max(i64::from(region.x));
+        let top = i64::from(place.y).max(i64::from(region.y));
+        let right = (i64::from(place.x) + i64::from(place.width)).min(i64::from(region.x) + i64::from(region.width));
+        let bottom = (i64::from(place.y) + i64::from(place.height)).min(i64::from(region.y) + i64::from(region.height));
+        if left >= right || top >= bottom {
+            continue;
+        }
+        let (into_left, into_top) = (across(left, region.x, region.width, picture.width), across(top, region.y, region.height, picture.height));
+        let (into_right, into_bottom) = (across(right, region.x, region.width, picture.width), across(bottom, region.y, region.height, picture.height));
+        if into_left >= into_right || into_top >= into_bottom {
+            continue;
+        }
+        placed.push(Placement {
+            monitor,
+            part: Desktop { x: (left - i64::from(place.x)) as i32, y: (top - i64::from(place.y)) as i32, width: (right - left) as u32, height: (bottom - top) as u32 },
+            into: Desktop { x: into_left, y: into_top, width: (into_right - into_left) as u32, height: (into_bottom - into_top) as u32 },
+        });
+    }
+    placed
+}
+
+/// A `part` of a monitor of `size`, in the pointer's units, as pixels of its
+/// capture of `captured` (which may be larger, as on a Retina display): its
+/// left, top, width and height, never empty, never past the capture.
+pub fn in_capture(part: Desktop, size: Size, captured: Size) -> (u32, u32, u32, u32) {
+    let along = |value: i64, from: u32, to: u32| -> u32 { if from == 0 { 0 } else { ((value.max(0) as u64 * u64::from(to)) / u64::from(from)).min(u64::from(to)) as u32 } };
+    let left = along(i64::from(part.x), size.width, captured.width).min(captured.width.saturating_sub(1));
+    let top = along(i64::from(part.y), size.height, captured.height).min(captured.height.saturating_sub(1));
+    let right = along(i64::from(part.x) + i64::from(part.width), size.width, captured.width).max(left + 1);
+    let bottom = along(i64::from(part.y) + i64::from(part.height), size.height, captured.height).max(top + 1);
+    (left, top, right - left, bottom - top)
+}
+
+/// The region of the desktop a zoom's `[x0, y0, x1, y1]` of the screenshot
+/// shows: rule 3. Its corners in order, and on the screenshot.
+pub fn zoomed(desktop: Desktop, [x0, y0, x1, y1]: [u32; 4]) -> Result<Desktop, String> {
+    if x0 >= x1 || y0 >= y1 {
+        return Err(format!("The region [{x0}, {y0}, {x1}, {y1}] is its top left corner and then its bottom right, so x0 is less than x1 and y0 less than y1."));
+    }
+    let shot = scaled(desktop.size());
+    if x0 >= shot.width || y0 >= shot.height {
+        return Err(format!("The region [{x0}, {y0}, {x1}, {y1}] is past the screenshot, which is {}×{}.", shot.width, shot.height));
+    }
+    let (x1, y1) = (x1.min(shot.width), y1.min(shot.height));
+    let along = |value: u32, from: u32, to: u32| (u64::from(value) * u64::from(to) / u64::from(from)) as i64;
+    let (left, right) = (along(x0, shot.width, desktop.width), along(x1, shot.width, desktop.width).max(along(x0, shot.width, desktop.width) + 1));
+    let (top, bottom) = (along(y0, shot.height, desktop.height), along(y1, shot.height, desktop.height).max(along(y0, shot.height, desktop.height) + 1));
+    Ok(Desktop { x: (i64::from(desktop.x) + left) as i32, y: (i64::from(desktop.y) + top) as i32, width: (right - left) as u32, height: (bottom - top) as u32 })
+}
+
+/// A picture of `region` of the desktop, of the size `size`: every monitor
+/// it shows captured, scaled and placed, the rest black. Rules 2 and 3.
+fn picture(region: Desktop, size: Size) -> Result<Shot, String> {
+    let monitors = monitors()?;
+    let places: Vec<Desktop> = monitors.iter().map(|(_, place)| *place).collect();
+    let mut canvas = RgbaImage::from_pixel(size.width, size.height, Rgba([0, 0, 0, 255]));
+    let mut captures: Vec<Option<RgbaImage>> = vec![None; monitors.len()];
+    for placement in placements(&places, region, size) {
+        let (monitor, place) = &monitors[placement.monitor];
+        if captures[placement.monitor].is_none() {
+            let captured = monitor.capture_image().map_err(|error| format!("A monitor could not be captured: {error}."))?;
+            if captured.width() == 0 || captured.height() == 0 {
+                return Err("A monitor was captured empty.".to_string());
+            }
+            captures[placement.monitor] = Some(captured);
+        }
+        let Some(captured) = &captures[placement.monitor] else { continue };
+        let (left, top, width, height) = in_capture(placement.part, place.size(), Size { width: captured.width(), height: captured.height() });
+        let part = image::imageops::crop_imm(captured, left, top, width, height).to_image();
+        let part = if (width, height) == (placement.into.width, placement.into.height) { part } else { image::imageops::resize(&part, placement.into.width, placement.into.height, image::imageops::FilterType::Triangle) };
+        image::imageops::replace(&mut canvas, &part, i64::from(placement.into.x), i64::from(placement.into.y));
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(canvas).to_rgb8().write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).map_err(|error| format!("The picture could not be made a PNG: {error}."))?;
+    Ok(Shot { png: base64::engine::general_purpose::STANDARD.encode(png), size })
+}
+
+/// The modifier keys a click's or a scroll's `text` names, such as `shift`
+/// or `ctrl+shift`: rule 5. None for no text.
+pub fn modifiers(text: Option<&str>) -> Result<Vec<Key>, String> {
+    let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    text.split('+')
+        .map(|name| modifier(name).ok_or_else(|| format!("`{}` is not a modifier key; the text beside a click or a scroll is the keys held for it: shift, ctrl, alt (option) and super (cmd, win, meta), joined by `+`.", name.trim())))
+        .collect()
+}
+
+/// Keys pressed together, such as `ctrl+shift+t`, `Return`, `alt+Tab` or
+/// `a`: the keys held, in order, and the key pressed. Names are of any case,
+/// and `_`, `-` and spaces in them are ignored (`Page_Down`, `pagedown`),
+/// with xdotool's names as Claude's computer toolset writes them; a single
+/// character is itself, a letter in lower case.
 pub fn parse(keys: &str) -> Result<(Vec<Key>, Key), String> {
     let trimmed = keys.trim();
     if trimmed.is_empty() {
@@ -336,16 +553,21 @@ pub fn parse(keys: &str) -> Result<(Vec<Key>, Key), String> {
     let Some(last) = names.pop() else {
         return Err("No key was named.".to_string());
     };
-    let mut modifiers = Vec::new();
+    let mut held = Vec::new();
     for name in names {
         match modifier(name) {
-            Some(key) => modifiers.push(key),
-            None if key(name).is_some() => return Err(format!("`{}` is not a modifier, and only the last of keys pressed together may be another key; the modifiers are ctrl, shift, alt (option) and cmd (super, win, meta).", name.trim())),
+            Some(key) => held.push(key),
+            None if key(name).is_some() => return Err(format!("`{}` is not a modifier, and only the last of keys pressed together may be another key; the modifiers are ctrl, shift, alt (option) and super (cmd, win, meta).", name.trim())),
             None => return Err(format!("`{}` is not a key this link knows.", name.trim())),
         }
     }
+    // xdotool's ISO_Left_Tab is shift and tab.
+    if normal(last) == "isolefttab" {
+        held.push(Key::Shift);
+        return Ok((held, Key::Tab));
+    }
     let key = modifier(last).or_else(|| key(last)).ok_or_else(|| if last.trim().is_empty() { format!("`{trimmed}` names no key after its last `+`.") } else { format!("`{}` is not a key this link knows.", last.trim()) })?;
-    Ok((modifiers, key))
+    Ok((held, key))
 }
 
 /// A name, as it is compared: lower case, with no `_`, `-` or space.
@@ -353,14 +575,62 @@ fn normal(name: &str) -> String {
     name.trim().chars().filter(|character| !matches!(character, '_' | '-' | ' ')).flat_map(char::to_lowercase).collect()
 }
 
-/// The modifier `name` names.
+/// The modifier `name` names: of either hand, as xdotool says (`Shift_L`,
+/// `Control_R`).
 fn modifier(name: &str) -> Option<Key> {
     Some(match normal(name).as_str() {
-        "ctrl" | "control" => Key::Control,
-        "shift" => Key::Shift,
-        "alt" | "option" | "opt" => Key::Alt,
-        "cmd" | "command" | "super" | "win" | "windows" | "meta" => Key::Meta,
+        "ctrl" | "control" | "controll" | "controlr" | "ctrll" | "ctrlr" => Key::Control,
+        "shift" | "shiftl" | "shiftr" => Key::Shift,
+        "alt" | "altl" | "altr" | "option" | "opt" => Key::Alt,
+        "super" | "superl" | "superr" | "cmd" | "command" | "win" | "windows" | "meta" | "metal" | "metar" => Key::Meta,
         _ => return None,
+    })
+}
+
+/// The character a symbol's name names, as xdotool names them.
+fn symbol(normal: &str) -> Option<char> {
+    Some(match normal {
+        "plus" | "kpadd" => '+',
+        "minus" | "kpsubtract" => '-',
+        "equal" | "equals" => '=',
+        "comma" => ',',
+        "period" | "kpdecimal" => '.',
+        "slash" | "kpdivide" => '/',
+        "backslash" => '\\',
+        "semicolon" => ';',
+        "colon" => ':',
+        "apostrophe" | "quoteright" => '\'',
+        "quotedbl" => '"',
+        "grave" | "quoteleft" => '`',
+        "bracketleft" => '[',
+        "bracketright" => ']',
+        "braceleft" => '{',
+        "braceright" => '}',
+        "parenleft" => '(',
+        "parenright" => ')',
+        "less" => '<',
+        "greater" => '>',
+        "question" => '?',
+        "exclam" => '!',
+        "at" => '@',
+        "numbersign" => '#',
+        "dollar" => '$',
+        "percent" => '%',
+        "asciicircum" => '^',
+        "ampersand" => '&',
+        "asterisk" | "kpmultiply" => '*',
+        "underscore" => '_',
+        "bar" => '|',
+        "asciitilde" => '~',
+        _ => {
+            // The keypad's digits, `KP_0` to `KP_9`.
+            let digit = normal.strip_prefix("kp")?;
+            let mut characters = digit.chars();
+            match (characters.next(), characters.next()) {
+                (Some(digit @ '0'..='9'), None) => digit,
+                _ => return None,
+            }
+        }
     })
 }
 
@@ -379,42 +649,54 @@ fn key(name: &str) -> Option<Key> {
     if let Some(number) = normal.strip_prefix('f').and_then(|number| number.parse::<u8>().ok()) {
         return function(number);
     }
+    if let Some(character) = symbol(&normal) {
+        return Some(Key::Unicode(character));
+    }
     Some(match normal.as_str() {
-        "enter" | "return" => Key::Return,
+        "enter" | "return" | "kpenter" => Key::Return,
         "tab" => Key::Tab,
         "space" | "spacebar" => Key::Space,
         "backspace" => Key::Backspace,
-        "delete" | "del" => Key::Delete,
+        "delete" | "del" | "kpdelete" => Key::Delete,
         "escape" | "esc" => Key::Escape,
-        "up" | "arrowup" | "uparrow" => Key::UpArrow,
-        "down" | "arrowdown" | "downarrow" => Key::DownArrow,
-        "left" | "arrowleft" | "leftarrow" => Key::LeftArrow,
-        "right" | "arrowright" | "rightarrow" => Key::RightArrow,
-        "home" => Key::Home,
-        "end" => Key::End,
-        "pageup" | "pgup" => Key::PageUp,
-        "pagedown" | "pgdn" => Key::PageDown,
+        "up" | "arrowup" | "uparrow" | "kpup" => Key::UpArrow,
+        "down" | "arrowdown" | "downarrow" | "kpdown" => Key::DownArrow,
+        "left" | "arrowleft" | "leftarrow" | "kpleft" => Key::LeftArrow,
+        "right" | "arrowright" | "rightarrow" | "kpright" => Key::RightArrow,
+        "home" | "kphome" => Key::Home,
+        "end" | "kpend" => Key::End,
+        "pageup" | "prior" | "pgup" | "kppageup" | "kpprior" => Key::PageUp,
+        "pagedown" | "next" | "pgdn" | "kppagedown" | "kpnext" => Key::PageDown,
         "capslock" => Key::CapsLock,
-        "volumeup" => Key::VolumeUp,
-        "volumedown" => Key::VolumeDown,
-        "volumemute" | "mute" => Key::VolumeMute,
-        "plus" => Key::Unicode('+'),
-        "minus" => Key::Unicode('-'),
+        "volumeup" | "xf86audioraisevolume" => Key::VolumeUp,
+        "volumedown" | "xf86audiolowervolume" => Key::VolumeDown,
+        "volumemute" | "mute" | "xf86audiomute" => Key::VolumeMute,
         #[cfg(not(target_os = "macos"))]
-        "insert" | "ins" => Key::Insert,
+        "insert" | "ins" | "kpinsert" => Key::Insert,
         #[cfg(not(target_os = "macos"))]
-        "printscreen" | "prtsc" | "print" => Key::PrintScr,
+        "print" | "printscreen" | "prtsc" | "sysreq" => Key::PrintScr,
         #[cfg(not(target_os = "macos"))]
         "pause" => Key::Pause,
         #[cfg(not(target_os = "macos"))]
         "numlock" => Key::Numlock,
+        #[cfg(windows)]
+        "menu" | "apps" => Key::Apps,
+        // X's keysym for the menu key.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "menu" => Key::Other(0xff67),
         _ => return None,
     })
 }
 
-/// The function key `F<number>`, F1 to F20.
+/// The function key `F<number>`: F1 to F24, or F20 on macOS, which has no
+/// more.
 fn function(number: u8) -> Option<Key> {
-    const KEYS: [Key; 20] = [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12, Key::F13, Key::F14, Key::F15, Key::F16, Key::F17, Key::F18, Key::F19, Key::F20];
+    #[cfg(not(target_os = "macos"))]
+    const KEYS: &[Key] = &[
+        Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12, Key::F13, Key::F14, Key::F15, Key::F16, Key::F17, Key::F18, Key::F19, Key::F20, Key::F21, Key::F22, Key::F23, Key::F24,
+    ];
+    #[cfg(target_os = "macos")]
+    const KEYS: &[Key] = &[Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12, Key::F13, Key::F14, Key::F15, Key::F16, Key::F17, Key::F18, Key::F19, Key::F20];
     KEYS.get(usize::from(number).checked_sub(1)?).copied()
 }
 
@@ -427,21 +709,19 @@ mod tests {
         assert_eq!(parse("ctrl+c"), Ok((vec![Key::Control], Key::Unicode('c'))));
         assert_eq!(parse("ctrl+shift+t"), Ok((vec![Key::Control, Key::Shift], Key::Unicode('t'))));
         assert_eq!(parse("Ctrl+Shift+T"), Ok((vec![Key::Control, Key::Shift], Key::Unicode('t'))));
-        assert_eq!(parse("enter"), Ok((vec![], Key::Return)));
-        assert_eq!(parse("Return"), Ok((vec![], Key::Return)));
         assert_eq!(parse("alt+tab"), Ok((vec![Key::Alt], Key::Tab)));
         assert_eq!(parse("option+tab"), Ok((vec![Key::Alt], Key::Tab)));
         assert_eq!(parse("cmd+space"), Ok((vec![Key::Meta], Key::Space)));
         assert_eq!(parse("win+r"), Ok((vec![Key::Meta], Key::Unicode('r'))));
-        assert_eq!(parse("super+e"), Ok((vec![Key::Meta], Key::Unicode('e'))));
         assert_eq!(parse("f5"), Ok((vec![], Key::F5)));
-        assert_eq!(parse("F12"), Ok((vec![], Key::F12)));
-        assert_eq!(parse("page_down"), Ok((vec![], Key::PageDown)));
-        assert_eq!(parse("PageUp"), Ok((vec![], Key::PageUp)));
         assert_eq!(parse("a"), Ok((vec![], Key::Unicode('a'))));
         assert_eq!(parse("/"), Ok((vec![], Key::Unicode('/'))));
         assert_eq!(parse("+"), Ok((vec![], Key::Unicode('+'))));
         assert_eq!(parse("ctrl++"), Ok((vec![Key::Control], Key::Unicode('+'))));
+        assert_eq!(parse("ctrl+plus"), Ok((vec![Key::Control], Key::Unicode('+'))));
+        assert_eq!(parse("ctrl+minus"), Ok((vec![Key::Control], Key::Unicode('-'))));
+        assert_eq!(parse("ctrl+equal"), Ok((vec![Key::Control], Key::Unicode('='))));
+        assert_eq!(parse("ctrl+-"), Ok((vec![Key::Control], Key::Unicode('-'))));
         assert_eq!(parse("ctrl+ "), Ok((vec![Key::Control], Key::Space)));
         assert_eq!(parse(" shift + Up "), Ok((vec![Key::Shift], Key::UpArrow)));
         // A modifier alone is a key.
@@ -449,35 +729,182 @@ mod tests {
     }
 
     #[test]
+    fn xdotools_names_are_read() {
+        for (name, key) in [
+            ("Return", Key::Return),
+            ("Enter", Key::Return),
+            ("KP_Enter", Key::Return),
+            ("Escape", Key::Escape),
+            ("Esc", Key::Escape),
+            ("BackSpace", Key::Backspace),
+            ("Tab", Key::Tab),
+            ("space", Key::Space),
+            ("Delete", Key::Delete),
+            ("Home", Key::Home),
+            ("End", Key::End),
+            ("Page_Up", Key::PageUp),
+            ("Prior", Key::PageUp),
+            ("Page_Down", Key::PageDown),
+            ("Next", Key::PageDown),
+            ("Up", Key::UpArrow),
+            ("Down", Key::DownArrow),
+            ("Left", Key::LeftArrow),
+            ("Right", Key::RightArrow),
+            ("F1", Key::F1),
+            ("F20", Key::F20),
+            ("Caps_Lock", Key::CapsLock),
+            ("Super_L", Key::Meta),
+            ("Control_L", Key::Control),
+            ("Alt_L", Key::Alt),
+            ("Shift_L", Key::Shift),
+            ("Shift_R", Key::Shift),
+            ("KP_5", Key::Unicode('5')),
+            ("comma", Key::Unicode(',')),
+            ("period", Key::Unicode('.')),
+            ("bracketleft", Key::Unicode('[')),
+        ] {
+            assert_eq!(parse(name), Ok((vec![], key)), "{name}");
+            assert_eq!(parse(&name.to_uppercase()), Ok((vec![], key)), "{name}, in capitals");
+        }
+        assert_eq!(parse("ISO_Left_Tab"), Ok((vec![Key::Shift], Key::Tab)));
+        assert_eq!(parse("ctrl+ISO_Left_Tab"), Ok((vec![Key::Control, Key::Shift], Key::Tab)));
+        assert_eq!(parse("super+Return"), Ok((vec![Key::Meta], Key::Return)));
+        assert_eq!(parse("Control_L+Shift_L+t"), Ok((vec![Key::Control, Key::Shift], Key::Unicode('t'))));
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(parse("Insert"), Ok((vec![], Key::Insert)));
+            assert_eq!(parse("Print"), Ok((vec![], Key::PrintScr)));
+            assert_eq!(parse("F24"), Ok((vec![], Key::F24)));
+        }
+        #[cfg(windows)]
+        assert_eq!(parse("Menu"), Ok((vec![], Key::Apps)));
+    }
+
+    #[test]
     fn an_unknown_key_is_named_in_the_error() {
         assert!(parse("ctrl+bogus").is_err_and(|why| why.contains("`bogus`")), "{:?}", parse("ctrl+bogus"));
         assert!(parse("hyper+a").is_err_and(|why| why.contains("`hyper`")));
-        assert!(parse("f30").is_err_and(|why| why.contains("`f30`")));
+        assert!(parse("F30").is_err_and(|why| why.contains("`F30`")));
         assert!(parse("a+b").is_err_and(|why| why.contains("`a` is not a modifier")));
         assert!(parse("").is_err());
         assert!(parse("ctrl+").is_err());
     }
 
-    /// The screen is seen, and a screenshot is its size scaled. It needs a
-    /// display.
+    #[test]
+    fn the_keys_held_for_a_click_are_modifiers() {
+        assert_eq!(modifiers(None), Ok(vec![]));
+        assert_eq!(modifiers(Some("  ")), Ok(vec![]));
+        assert_eq!(modifiers(Some("shift")), Ok(vec![Key::Shift]));
+        assert_eq!(modifiers(Some("ctrl+shift")), Ok(vec![Key::Control, Key::Shift]));
+        assert_eq!(modifiers(Some("Control_L+Alt_R")), Ok(vec![Key::Control, Key::Alt]));
+        assert_eq!(modifiers(Some("cmd")), Ok(vec![Key::Meta]));
+        assert!(modifiers(Some("ctrl+a")).is_err_and(|why| why.contains("`a`")));
+        assert!(modifiers(Some("Return")).is_err_and(|why| why.contains("`Return`")));
+    }
+
+    #[test]
+    fn a_zoom_region_is_in_order_and_on_the_screenshot() {
+        let desktop = Desktop { x: -1920, y: 0, width: 3840, height: 1080 };
+        let shot = scaled(desktop.size());
+        assert!(zoomed(desktop, [10, 10, 10, 20]).is_err_and(|why| why.contains("x0 is less than x1")));
+        assert!(zoomed(desktop, [10, 30, 20, 20]).is_err());
+        assert!(zoomed(desktop, [shot.width, 0, shot.width + 5, 5]).is_err_and(|why| why.contains("past the screenshot")));
+        // The left half of the screenshot is the left monitor, at its own
+        // resolution.
+        assert_eq!(zoomed(desktop, [0, 0, shot.width / 2, shot.height]), Ok(Desktop { x: -1920, y: 0, width: 1920, height: 1080 }));
+        // A region running past the edge stops at it.
+        assert_eq!(zoomed(desktop, [shot.width / 2, 0, shot.width + 100, shot.height + 100]), Ok(Desktop { x: 0, y: 0, width: 1920, height: 1080 }));
+        // A small desktop is its own screenshot.
+        let small = Desktop { x: 0, y: 0, width: 1024, height: 768 };
+        assert_eq!(zoomed(small, [100, 200, 400, 350]), Ok(Desktop { x: 100, y: 200, width: 300, height: 150 }));
+    }
+
+    #[test]
+    fn monitors_are_composed_where_they_are() {
+        // A monitor left of and above the primary, the primary, and one to
+        // its right lower down, leaving gaps.
+        let places = [Desktop { x: -1920, y: -200, width: 1920, height: 1080 }, Desktop { x: 0, y: 0, width: 2560, height: 1440 }, Desktop { x: 2560, y: 400, width: 1280, height: 1024 }];
+        let desktop = bounds(&places).expect("a desktop");
+        assert_eq!(desktop, Desktop { x: -1920, y: -200, width: 1920 + 2560 + 1280, height: 1640 });
+        assert_eq!(bounds(&[]), None);
+        // At the desktop's own size, each is where it is, from the top left.
+        let whole = placements(&places, desktop, desktop.size());
+        assert_eq!(whole.iter().map(|placement| placement.into).collect::<Vec<_>>(), [Desktop { x: 0, y: 0, width: 1920, height: 1080 }, Desktop { x: 1920, y: 200, width: 2560, height: 1440 }, Desktop { x: 4480, y: 600, width: 1280, height: 1024 }]);
+        assert!(whole.iter().zip(&places).all(|(placement, place)| placement.part == Desktop { x: 0, y: 0, width: place.width, height: place.height }));
+        // Scaled, neighbours still touch, and nothing is past the picture.
+        let size = scaled(desktop.size());
+        let small = placements(&places, desktop, size);
+        assert_eq!(small.len(), 3);
+        assert_eq!(small[0].into.x + small[0].into.width as i32, small[1].into.x);
+        assert_eq!(small[1].into.x + small[1].into.width as i32, small[2].into.x);
+        assert!(small.iter().all(|placement| placement.into.x >= 0 && placement.into.y >= 0 && placement.into.x as u32 + placement.into.width <= size.width && placement.into.y as u32 + placement.into.height <= size.height), "{small:?}");
+        // A region across two monitors shows the part of each it covers.
+        let region = Desktop { x: -100, y: 100, width: 300, height: 50 };
+        let parts = placements(&places, region, region.size());
+        assert_eq!(parts, [
+            Placement { monitor: 0, part: Desktop { x: 1820, y: 300, width: 100, height: 50 }, into: Desktop { x: 0, y: 0, width: 100, height: 50 } },
+            Placement { monitor: 1, part: Desktop { x: 0, y: 100, width: 200, height: 50 }, into: Desktop { x: 100, y: 0, width: 200, height: 50 } },
+        ]);
+        // A region in a gap shows nothing: it is black.
+        assert_eq!(placements(&places, Desktop { x: 2600, y: 0, width: 100, height: 100 }, Size { width: 100, height: 100 }), []);
+    }
+
+    #[test]
+    fn a_part_of_a_monitor_is_found_in_its_capture() {
+        // A Retina display: its capture is twice its size in points.
+        assert_eq!(in_capture(Desktop { x: 100, y: 50, width: 200, height: 100 }, Size { width: 1440, height: 900 }, Size { width: 2880, height: 1800 }), (200, 100, 400, 200));
+        // The same units: as it is.
+        assert_eq!(in_capture(Desktop { x: 0, y: 0, width: 1920, height: 1080 }, Size { width: 1920, height: 1080 }, Size { width: 1920, height: 1080 }), (0, 0, 1920, 1080));
+        // Never empty, never past the capture.
+        let (left, top, width, height) = in_capture(Desktop { x: 1919, y: 1079, width: 1, height: 1 }, Size { width: 1920, height: 1080 }, Size { width: 960, height: 540 });
+        assert!(width >= 1 && height >= 1 && left + width <= 960 && top + height <= 540);
+    }
+
+    #[test]
+    fn an_x11_monitor_is_in_the_x_screens_pixels() {
+        let place = Desktop { x: 1280, y: 0, width: 1280, height: 720 };
+        assert_eq!(undivided(place, 2.0), Desktop { x: 2560, y: 0, width: 2560, height: 1440 });
+        assert_eq!(undivided(place, 1.0), place);
+        assert_eq!(undivided(place, f32::NAN), place);
+        // A fractional scaling is a pixel off at most.
+        let back = undivided(Desktop { x: 1706, y: 0, width: 1706, height: 960 }, 1.5);
+        assert!(back.x.abs_diff(2560) <= 1 && back.width.abs_diff(2560) <= 1 && back.height == 1440, "{back:?}");
+    }
+
+    #[test]
+    fn a_wait_is_five_minutes_at_most() {
+        assert_eq!(seconds(1.5), Duration::from_millis(1500));
+        assert_eq!(seconds(-3.0), Duration::ZERO);
+        assert_eq!(seconds(9_999.0), Duration::from_secs(300));
+        assert_eq!(seconds(f64::NAN), Duration::ZERO);
+        assert_eq!(seconds(f64::INFINITY), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_drag_moves_in_steps_to_its_end() {
+        assert_eq!(between((0, 0), (120, -60), 6, 12), (60, -30));
+        assert_eq!(between((-1920, 10), (100, 10), 12, 12), (100, 10));
+    }
+
+    /// The desktop is seen, and a screenshot is it scaled. It needs a
+    /// display, and is not run unless asked for.
     #[test]
     #[ignore = "needs a display"]
-    fn a_screenshot_is_the_screen_scaled() {
+    fn a_screenshot_is_the_desktop_scaled() {
         #[cfg(windows)]
         let _ = enigo::set_dpi_awareness();
         let (screen, desk) = desk();
         let served = std::thread::spawn(move || desk.serve());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let size = runtime.block_on(screen.size()).expect("a screen");
-        let Outcome::Screenshot(shot) = runtime.block_on(screen.act(Action::Screenshot)) else { panic!("no screenshot") };
-        assert_eq!(shot.size, scaled(size));
+        let (desktop, monitors) = runtime.block_on(screen.desktop());
+        let desktop = desktop.expect("a desktop");
+        assert!(monitors >= 1);
+        let answers = runtime.block_on(screen.computer("test", vec![Step::Screenshot])).expect("served");
+        let [Stepped::Image(shot)] = answers.as_slice() else { panic!("{answers:?}") };
+        assert_eq!(shot.size, scaled(desktop.size()));
         let png = base64::engine::general_purpose::STANDARD.decode(&shot.png).expect("base64");
         let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).expect("a PNG");
         assert_eq!((image.width(), image.height()), (shot.size.width, shot.size.height));
-        // The pointer's own idea of the screen agrees with the monitor's.
-        let enigo = Enigo::new(&Settings::default()).expect("the input device");
-        let (width, height) = enigo.main_display().expect("the main display");
-        eprintln!("monitor {size:?}, pointer's main display {width}x{height}, screenshot {:?}", shot.size);
         drop(screen);
         served.join().expect("the desk ended");
     }

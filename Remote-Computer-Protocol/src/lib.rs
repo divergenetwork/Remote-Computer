@@ -9,22 +9,35 @@
 //!    the user it is for and one [`Action`]; the link answers each once, by
 //!    its id ([`FromLink::Answer`]), in any order, so many may be under way
 //!    at once.
-//! 3. **Coordinates are the screenshot's**: every `x` and `y` is a pixel of
-//!    the screenshot the link takes ([`scaled`]), which is the screen scaled
-//!    to at most [`WIDEST`] pixels wide; the link maps them to the screen.
-//!    No state is kept between a screenshot and an action.
-//! 4. **Each user's shell is their own**: a shell's channel is the user's,
+//! 3. **The screen is the whole desktop**: every monitor, where it is, as
+//!    one picture: the [`Desktop`]. A screenshot is it scaled to fit
+//!    [`LONGEST_EDGE`] and [`MOST_PIXELS`] ([`scaled`]), and every
+//!    coordinate is a pixel of a screenshot; the link maps it to the desktop
+//!    ([`to_desktop`]). A zoom shows a region of the screenshot at the
+//!    desktop's own resolution, and coordinates stay the screenshot's.
+//! 4. **The computer's actions are Claude's computer toolset's**, by its
+//!    names and parameters: [`Step`]. One [`Action::Computer`] is a list of
+//!    them, run in order, one at a time; the first that fails ends it, and
+//!    its answer holds an outcome for each step that ran.
+//! 5. **Each user's shell is their own**: a shell's channel is the user's,
 //!    and the same channel of two users is two shells.
-//! 5. Keeping the connection alive is the WebSocket's own pings, not a
+//! 6. Keeping the connection alive is the WebSocket's own pings, not a
 //!    message here.
 
 use serde::{Deserialize, Serialize};
 
-/// The widest a screenshot is, in pixels: rule 3.
-pub const WIDEST: u32 = 1280;
+/// The longest a screenshot's long edge is, in pixels: rule 3. What every
+/// current Claude model takes without shrinking it.
+pub const LONGEST_EDGE: u32 = 1568;
+
+/// The most pixels a screenshot has: rule 3.
+pub const MOST_PIXELS: u64 = 1_150_000;
+
+/// The longest a `wait` or a `hold_key` is, in seconds.
+pub const LONGEST_HOLD: f64 = 300.0;
 
 /// The protocol's version, said in the hello: a link of another is refused.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// A size, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,24 +46,66 @@ pub struct Size {
     pub height: u32,
 }
 
-/// A screen's size as its screenshots have it (rule 3): scaled to at most
-/// [`WIDEST`] wide, its proportions kept; a narrower screen as it is.
-pub fn scaled(screen: Size) -> Size {
-    if screen.width <= WIDEST || screen.width == 0 {
-        return screen;
-    }
-    let height = (u64::from(screen.height) * u64::from(WIDEST)).div_ceil(u64::from(screen.width));
-    Size { width: WIDEST, height: height as u32 }
+/// The desktop: the smallest rectangle holding every monitor, where its top
+/// left corner is in the system's own coordinates (which may be negative,
+/// for a monitor left of or above the primary), and its size. Rule 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Desktop {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
-/// A point of a screenshot, on the screen it was taken of (rule 3).
-pub fn to_screen(screen: Size, x: u32, y: u32) -> (u32, u32) {
-    let shot = scaled(screen);
-    if shot == screen || shot.width == 0 || shot.height == 0 {
-        return (x.min(screen.width.saturating_sub(1)), y.min(screen.height.saturating_sub(1)));
+impl Desktop {
+    /// Its size.
+    pub fn size(&self) -> Size {
+        Size { width: self.width, height: self.height }
     }
-    let map = |value: u32, from: u32, to: u32| ((u64::from(value) * u64::from(to)) / u64::from(from)).min(u64::from(to.saturating_sub(1))) as u32;
-    (map(x, shot.width, screen.width), map(y, shot.height, screen.height))
+}
+
+/// A desktop's size as its screenshots have it (rule 3): scaled down,
+/// its proportions kept, until its long edge is at most [`LONGEST_EDGE`]
+/// and it has at most [`MOST_PIXELS`]; a desktop within both as it is.
+pub fn scaled(desktop: Size) -> Size {
+    let (width, height) = (f64::from(desktop.width), f64::from(desktop.height));
+    if width == 0.0 || height == 0.0 {
+        return desktop;
+    }
+    let factor = 1f64.min(f64::from(LONGEST_EDGE) / width.max(height)).min((MOST_PIXELS as f64 / (width * height)).sqrt());
+    if factor >= 1.0 {
+        return desktop;
+    }
+    Size { width: ((width * factor).floor() as u32).max(1), height: ((height * factor).floor() as u32).max(1) }
+}
+
+/// A point of a screenshot, on the desktop, in the system's own coordinates
+/// (rule 3): the middle of the desktop's pixels the screenshot's pixel
+/// stands for. A point past the screenshot's edge is its edge.
+pub fn to_desktop(desktop: Desktop, x: u32, y: u32) -> (i32, i32) {
+    let shot = scaled(desktop.size());
+    let map = |value: u32, from: u32, to: u32| -> i64 {
+        if from == 0 || to == 0 {
+            return 0;
+        }
+        let value = u64::from(value.min(from - 1));
+        (((2 * value + 1) * u64::from(to)) / (2 * u64::from(from))).min(u64::from(to - 1)) as i64
+    };
+    ((i64::from(desktop.x) + map(x, shot.width, desktop.width)) as i32, (i64::from(desktop.y) + map(y, shot.height, desktop.height)) as i32)
+}
+
+/// A point of the desktop, in the system's own coordinates, as a pixel of a
+/// screenshot: [`to_desktop`]'s other way, for `cursor_position`.
+pub fn to_screenshot(desktop: Desktop, x: i32, y: i32) -> (u32, u32) {
+    let shot = scaled(desktop.size());
+    let map = |value: i64, from: u32, to: u32| -> u32 {
+        if from == 0 || to == 0 {
+            return 0;
+        }
+        let value = value.clamp(0, i64::from(from) - 1) as u64;
+        ((value * u64::from(to)) / u64::from(from)).min(u64::from(to - 1)) as u32
+    };
+    (map(i64::from(x) - i64::from(desktop.x), desktop.width, shot.width), map(i64::from(y) - i64::from(desktop.y), desktop.height, shot.height))
 }
 
 /// What the link says of itself and the computer: rule 1.
@@ -66,18 +121,10 @@ pub struct Hello {
     pub arch: String,
     /// The computer's name for itself.
     pub host: String,
-    /// The primary screen's size, where the link can see one.
-    pub screen: Option<Size>,
-}
-
-/// A mouse button.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Button {
-    #[default]
-    Left,
-    Right,
-    Middle,
+    /// The desktop, where the link can see one.
+    pub desktop: Option<Desktop>,
+    /// How many monitors make the desktop.
+    pub monitors: u32,
 }
 
 /// Which way to scroll.
@@ -90,32 +137,122 @@ pub enum Direction {
     Right,
 }
 
+/// A point of a screenshot: `[x, y]`.
+pub type Coordinate = [u32; 2];
+
+/// One of the computer's actions: Claude's computer toolset's, by its names
+/// and parameters (rule 4). A `text` beside a click or a scroll is the
+/// modifier keys held for it, such as `shift` or `ctrl+shift`; a key's
+/// `text` is a key or keys joined by `+`, such as `Return`, `ctrl+s` or
+/// `alt+Tab`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Step {
+    /// The whole desktop, as an image.
+    Screenshot,
+    /// A region of the screenshot, `[x0, y0, x1, y1]` (its top left and
+    /// bottom right corners), at the desktop's own resolution, as an image.
+    Zoom { region: [u32; 4] },
+    /// A left click at `coordinate`, or where the pointer is.
+    LeftClick {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coordinate: Option<Coordinate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// A right click at `coordinate`, or where the pointer is.
+    RightClick {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coordinate: Option<Coordinate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// A middle click at `coordinate`, or where the pointer is.
+    MiddleClick {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coordinate: Option<Coordinate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// A double click at `coordinate`, or where the pointer is.
+    DoubleClick {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coordinate: Option<Coordinate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// A triple click at `coordinate`, or where the pointer is.
+    TripleClick {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coordinate: Option<Coordinate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// The left button pressed at `start_coordinate`, the pointer moved to
+    /// `coordinate`, and the button let go there.
+    LeftClickDrag {
+        start_coordinate: Coordinate,
+        coordinate: Coordinate,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// The pointer moved to `coordinate`, nothing clicked.
+    MouseMove { coordinate: Coordinate },
+    /// The left button pressed where the pointer is, and held.
+    LeftMouseDown,
+    /// The left button let go where the pointer is.
+    LeftMouseUp,
+    /// Where the pointer is, as a pixel of the screenshot.
+    CursorPosition,
+    /// The wheel turned `scroll_amount` notches toward `scroll_direction`,
+    /// at `coordinate` or where the pointer is.
+    Scroll {
+        scroll_direction: Direction,
+        scroll_amount: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coordinate: Option<Coordinate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// The text typed, as a keyboard types it, where the focus is.
+    Type { text: String },
+    /// A key, or keys together, pressed `repeat` times (1 when absent).
+    Key {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeat: Option<u32>,
+    },
+    /// A key, or keys together, held down for `duration` seconds.
+    HoldKey { text: String, duration: f64 },
+    /// Nothing, for `duration` seconds: while something loads.
+    Wait { duration: f64 },
+}
+
+impl Step {
+    /// How long the step itself holds the computer, in seconds: a `wait`'s
+    /// or a `hold_key`'s `duration`; nothing for the rest.
+    pub fn holds(&self) -> f64 {
+        match self {
+            Step::Wait { duration } | Step::HoldKey { duration, .. } => duration.clamp(0.0, LONGEST_HOLD),
+            _ => 0.0,
+        }
+    }
+}
+
 /// One thing a user asks of the computer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
-    /// A command, in the user's channel (rule 4): bash on Linux and macOS,
+    /// A command, in the user's channel (rule 5): bash on Linux and macOS,
     /// PowerShell on Windows. It waits for its channel at most
     /// `lock_timeout_seconds`, and is not run past that.
     Shell { channel: u16, command: String, timeout_seconds: u64, lock_timeout_seconds: u64 },
-    /// The primary screen, scaled (rule 3).
-    Screenshot,
-    /// A click at a point, `count` times in a row.
-    Click { x: u32, y: u32, button: Button, count: u8 },
-    /// The pointer moved to a point.
-    MoveMouse { x: u32, y: u32 },
-    /// The left button held from one point to another.
-    Drag { from_x: u32, from_y: u32, to_x: u32, to_y: u32 },
-    /// The wheel turned at a point.
-    Scroll { x: u32, y: u32, direction: Direction, amount: u32 },
-    /// Text typed, as a keyboard types it.
-    TypeText { text: String },
-    /// Keys pressed together, such as `ctrl+c`, `enter` or `alt+tab`.
-    PressKey { keys: String },
+    /// The computer's actions, in order (rule 4).
+    Computer { steps: Vec<Step> },
 }
 
 /// What the tool asks of the link: rule 2.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     /// Answered by.
     pub id: u64,
@@ -138,11 +275,23 @@ pub struct Shelled {
     pub timed_out: bool,
 }
 
-/// A screenshot: a PNG, as base64, and its size.
+/// An image: a PNG, as base64, and its size.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shot {
     pub png: String,
     pub size: Size,
+}
+
+/// How one step went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stepped {
+    /// A screenshot or a zoom.
+    Image(Shot),
+    /// Done, in a few words: `OK`, or where the pointer is.
+    Done(String),
+    /// Not done, and why; the steps after it were not run.
+    Error(String),
 }
 
 /// How an action went.
@@ -150,9 +299,9 @@ pub struct Shot {
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Shell(Shelled),
-    Screenshot(Shot),
-    /// Done, in a sentence.
-    Done(String),
+    /// Each step that ran, in order (rule 4): every one, or up to and with
+    /// the first that failed.
+    Computer(Vec<Stepped>),
     /// Not done, and why.
     Error(String),
 }
@@ -185,50 +334,81 @@ mod tests {
 
     #[test]
     fn every_message_reads_back_as_written() {
-        round(&FromLink::Hello(Hello { protocol: VERSION, link: "1.0.0".into(), os: "windows".into(), arch: "x86_64".into(), host: "desk".into(), screen: Some(Size { width: 2560, height: 1440 }) }));
-        for action in [
-            Action::Shell { channel: 1, command: "ls".into(), timeout_seconds: 120, lock_timeout_seconds: 120 },
-            Action::Screenshot,
-            Action::Click { x: 1, y: 2, button: Button::Right, count: 2 },
-            Action::MoveMouse { x: 3, y: 4 },
-            Action::Drag { from_x: 1, from_y: 2, to_x: 3, to_y: 4 },
-            Action::Scroll { x: 5, y: 6, direction: Direction::Down, amount: 3 },
-            Action::TypeText { text: "héllo".into() },
-            Action::PressKey { keys: "ctrl+c".into() },
-        ] {
-            round(&Request { id: 7, user: "agent Fred".into(), action });
-        }
-        for outcome in [
-            Outcome::Shell(Shelled { output: "x".into(), exit_code: Some(0), directory: "/".into(), timed_out: false }),
-            Outcome::Screenshot(Shot { png: "AA==".into(), size: Size { width: 1, height: 1 } }),
-            Outcome::Done("clicked".into()),
-            Outcome::Error("no screen".into()),
-        ] {
-            round(&FromLink::Answer(Answer { id: 9, outcome }));
-        }
+        round(&FromLink::Hello(Hello {
+            protocol: VERSION,
+            link: "1.0.0".into(),
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            host: "desk".into(),
+            desktop: Some(Desktop { x: -2560, y: 0, width: 7680, height: 2880 }),
+            monitors: 6,
+        }));
+        round(&Request { id: 7, user: "agent Fred".into(), action: Action::Shell { channel: 1, command: "ls".into(), timeout_seconds: 120, lock_timeout_seconds: 120 } });
+        let steps = vec![
+            Step::Screenshot,
+            Step::Zoom { region: [1, 2, 3, 4] },
+            Step::LeftClick { coordinate: Some([1, 2]), text: Some("shift".into()) },
+            Step::RightClick { coordinate: None, text: None },
+            Step::MiddleClick { coordinate: None, text: None },
+            Step::DoubleClick { coordinate: Some([3, 4]), text: None },
+            Step::TripleClick { coordinate: Some([3, 4]), text: None },
+            Step::LeftClickDrag { start_coordinate: [1, 2], coordinate: [3, 4], text: None },
+            Step::MouseMove { coordinate: [5, 6] },
+            Step::LeftMouseDown,
+            Step::LeftMouseUp,
+            Step::CursorPosition,
+            Step::Scroll { scroll_direction: Direction::Down, scroll_amount: 3, coordinate: None, text: None },
+            Step::Type { text: "héllo".into() },
+            Step::Key { text: "ctrl+s".into(), repeat: Some(2) },
+            Step::HoldKey { text: "shift".into(), duration: 1.5 },
+            Step::Wait { duration: 2.0 },
+        ];
+        round(&Request { id: 8, user: "agent Fred".into(), action: Action::Computer { steps } });
+        round(&FromLink::Answer(Answer { id: 9, outcome: Outcome::Computer(vec![Stepped::Image(Shot { png: "AA==".into(), size: Size { width: 1, height: 1 } }), Stepped::Done("OK".into()), Stepped::Error("no screen".into())]) }));
+        round(&FromLink::Answer(Answer { id: 9, outcome: Outcome::Shell(Shelled { output: "x".into(), exit_code: Some(0), directory: "/".into(), timed_out: false }) }));
     }
 
     #[test]
-    fn the_wire_names_are_plain() {
-        let request = Request { id: 1, user: "u".into(), action: Action::Click { x: 1, y: 2, button: Button::Left, count: 1 } };
-        assert_eq!(serde_json::to_value(&request).expect("written"), json!({ "id": 1, "user": "u", "action": { "action": "click", "x": 1, "y": 2, "button": "left", "count": 1 } }));
-        assert_eq!(serde_json::to_value(FromLink::Answer(Answer { id: 1, outcome: Outcome::Done("ok".into()) })).expect("written"), json!({ "type": "answer", "id": 1, "outcome": { "done": "ok" } }));
+    fn a_step_is_written_as_claudes_computer_toolset_writes_it() {
+        let read = |value: serde_json::Value| serde_json::from_value::<Step>(value).expect("a step");
+        assert_eq!(read(json!({"action": "left_click", "coordinate": [640, 360]})), Step::LeftClick { coordinate: Some([640, 360]), text: None });
+        assert_eq!(read(json!({"action": "zoom", "region": [100, 200, 400, 350]})), Step::Zoom { region: [100, 200, 400, 350] });
+        assert_eq!(read(json!({"action": "scroll", "scroll_direction": "down", "scroll_amount": 5})), Step::Scroll { scroll_direction: Direction::Down, scroll_amount: 5, coordinate: None, text: None });
+        assert_eq!(read(json!({"action": "key", "text": "ctrl+s"})), Step::Key { text: "ctrl+s".into(), repeat: None });
+        assert!(serde_json::from_value::<Step>(json!({"action": "left_click", "x": 1})).is_err(), "a stranger is refused");
     }
 
     #[test]
-    fn a_wide_screen_is_scaled_and_its_points_mapped_back() {
-        let screen = Size { width: 2560, height: 1440 };
-        assert_eq!(scaled(screen), Size { width: 1280, height: 720 });
-        assert_eq!(to_screen(screen, 640, 360), (1280, 720));
-        assert_eq!(to_screen(screen, 1279, 719), (2558, 1438));
+    fn a_desktop_is_scaled_to_the_limits() {
+        // One 2560×1440 monitor: the long edge decides.
+        assert_eq!(scaled(Size { width: 2560, height: 1440 }), Size { width: 1429, height: 804 });
+        // Six of them, three by two: the long edge decides again.
+        let six = scaled(Size { width: 7680, height: 2880 });
+        assert!(six.width <= LONGEST_EDGE && u64::from(six.width) * u64::from(six.height) <= MOST_PIXELS, "{six:?}");
+        // A square one: the pixels decide.
+        let square = scaled(Size { width: 1500, height: 1500 });
+        assert!(u64::from(square.width) * u64::from(square.height) <= MOST_PIXELS && square.width < 1500, "{square:?}");
+        // A small one is as it is.
+        assert_eq!(scaled(Size { width: 1024, height: 768 }), Size { width: 1024, height: 768 });
+    }
+
+    #[test]
+    fn a_point_maps_to_the_desktop_and_back() {
+        let desktop = Desktop { x: -2560, y: 0, width: 7680, height: 2880 };
+        let shot = scaled(desktop.size());
+        let (left, top) = to_desktop(desktop, 0, 0);
+        assert!((-2560..-2555).contains(&left) && (0..5).contains(&top), "{left},{top}");
+        let (x, y) = to_desktop(desktop, shot.width / 2, shot.height / 2);
+        assert!((x - 1280).abs() <= 5 && (y - 1440).abs() <= 5, "{x},{y}");
         // A point past the edge is the edge.
-        assert_eq!(to_screen(screen, 5000, 5000), (2559, 1439));
-    }
-
-    #[test]
-    fn a_narrow_screen_is_as_it_is() {
-        let screen = Size { width: 1024, height: 768 };
-        assert_eq!(scaled(screen), screen);
-        assert_eq!(to_screen(screen, 10, 20), (10, 20));
+        assert_eq!(to_desktop(desktop, 99_999, 99_999), to_desktop(desktop, shot.width - 1, shot.height - 1));
+        let (right, bottom) = to_desktop(desktop, shot.width - 1, shot.height - 1);
+        assert!(right > -2560 + 7680 - 5 && right < -2560 + 7680 && bottom > 2880 - 5 && bottom < 2880, "{right},{bottom}");
+        let (back_x, back_y) = to_screenshot(desktop, x, y);
+        assert!(back_x.abs_diff(shot.width / 2) <= 1 && back_y.abs_diff(shot.height / 2) <= 1);
+        // A small desktop maps one to one.
+        let small = Desktop { x: 0, y: 0, width: 1024, height: 768 };
+        assert_eq!(to_desktop(small, 10, 20), (10, 20));
+        assert_eq!(to_screenshot(small, 10, 20), (10, 20));
     }
 }

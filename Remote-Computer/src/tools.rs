@@ -1,5 +1,5 @@
-//! The MCP tools: the computers a user may use, a shell, and one tool for
-//! each thing done to a screen.
+//! The MCP tools: the computers a user may use, a shell, and the screen,
+//! mouse and keyboard, by Claude's computer toolset's actions.
 //!
 //! The rules:
 //!
@@ -7,12 +7,16 @@
 //!    they are not allowed to use is never named to them.
 //! 2. **Every action carries its user** to the link, which shows it and
 //!    keeps each user's shells their own.
-//! 3. **Coordinates are the screenshot's**: every `x` and `y` is a pixel of
-//!    a screenshot, which is the screen scaled to at most 1280 pixels wide.
+//! 3. **Coordinates are the screenshot's**: every coordinate is a pixel of
+//!    a screenshot, which is the whole desktop (every monitor) scaled to fit
+//!    the protocol's limits; a zoom does not change them.
+//! 4. **`use_computer` runs its actions in order**, and the first that
+//!    fails stops it: the actions after it are said not to have run, in
+//!    Claude's computer toolset's own words ([`NOT_RUN`]).
 
 use std::sync::Arc;
 
-use remote_computer_protocol::{Action, Button, Direction, Outcome, scaled};
+use remote_computer_protocol::{Action, LONGEST_HOLD, Outcome, Step, Stepped, scaled};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -34,11 +38,17 @@ const TIMEOUT_DEFAULT: u64 = 120;
 /// in seconds.
 const TIMEOUT_MAX: u64 = 3600;
 
-/// The most text `type_text` types at once, in characters.
+/// The most text a `type` types at once, in characters.
 const TEXT_MAX: usize = 10_000;
 
+/// The most actions one `use_computer` takes.
+const ACTIONS_MAX: usize = 50;
+
+/// What an action after one that failed answers: rule 4.
+pub const NOT_RUN: &str = "Not executed: an earlier computer action in this turn failed.";
+
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 9] = ["list_computers", "shell", "screenshot", "click", "move_mouse", "drag", "scroll", "type_text", "press_key"];
+pub const NAMES: [&str; 3] = ["list_computers", "shell", "use_computer"];
 
 /// A page of the computers you may use.
 #[derive(Deserialize, JsonSchema)]
@@ -82,98 +92,17 @@ pub struct Shell {
     pub lock_timeout_seconds: Option<u64>,
 }
 
-/// A computer.
+/// Actions on a computer's screen, mouse and keyboard.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Screenshot {
+pub struct UseComputer {
     /// The computer, by its name.
     pub computer: String,
-}
-
-/// A click.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Click {
-    /// The computer, by its name.
-    pub computer: String,
-    /// The pixel's column, in the screenshot.
-    pub x: u32,
-    /// The pixel's row, in the screenshot.
-    pub y: u32,
-    /// `left`, `right` or `middle`. `left` when left out.
-    #[serde(default)]
-    pub button: Button,
-    /// How many clicks in a row, 1 to 3: 2 is a double click. 1 when left
-    /// out.
-    #[serde(default)]
-    pub count: Option<u8>,
-}
-
-/// A point to move the pointer to.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MoveMouse {
-    /// The computer, by its name.
-    pub computer: String,
-    /// The pixel's column, in the screenshot.
-    pub x: u32,
-    /// The pixel's row, in the screenshot.
-    pub y: u32,
-}
-
-/// A drag, with the left button held.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Drag {
-    /// The computer, by its name.
-    pub computer: String,
-    /// Where the drag starts: the pixel's column, in the screenshot.
-    pub from_x: u32,
-    /// Where the drag starts: the pixel's row, in the screenshot.
-    pub from_y: u32,
-    /// Where the drag ends: the pixel's column, in the screenshot.
-    pub to_x: u32,
-    /// Where the drag ends: the pixel's row, in the screenshot.
-    pub to_y: u32,
-}
-
-/// A turn of the wheel.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Scroll {
-    /// The computer, by its name.
-    pub computer: String,
-    /// Where to scroll: the pixel's column, in the screenshot.
-    pub x: u32,
-    /// Where to scroll: the pixel's row, in the screenshot.
-    pub y: u32,
-    /// `up`, `down`, `left` or `right`.
-    pub direction: Direction,
-    /// How many notches, 1 to 50. 3 when left out.
-    #[serde(default)]
-    pub amount: Option<u32>,
-}
-
-/// Text to type.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TypeText {
-    /// The computer, by its name.
-    pub computer: String,
-    /// The text, typed where the keyboard's focus is: 1 to 10000
-    /// characters.
-    pub text: String,
-}
-
-/// Keys to press together.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PressKey {
-    /// The computer, by its name.
-    pub computer: String,
-    /// The keys, joined by `+`: `enter`, `ctrl+c`, `ctrl+shift+t`,
-    /// `alt+tab`, `cmd+space`, `f5`, `page_down`.
-    pub keys: String,
+    /// The actions, 1 to 50, run in order; the first that fails stops the
+    /// rest. Each is Claude's computer toolset's, by its name in `action`
+    /// and its parameters beside it, such as `{"action": "left_click",
+    /// "coordinate": [640, 360]}`. Coordinates are pixels of the screenshot.
+    pub actions: Vec<Step>,
 }
 
 /// Every tool, as `tools/list` states them.
@@ -181,13 +110,10 @@ pub fn all() -> Vec<Tool> {
     vec![
         tool::<ListComputers>("list_computers", "The computers you may use, by name: each one's name, whether it is online now, its operating system, and the size of its screenshots. A page at a time: `more_before` and `more_after` say whether there are more, which `before` and `after` reach."),
         tool::<Shell>("shell", "Run one command on a computer: bash on Linux and macOS, PowerShell on Windows. Answers what it wrote (stdout and stderr together, its middle cut past 30000 characters), its exit code and the working directory after it. `cd` and exported variables carry over to your next command in the same channel, and your channels are yours alone."),
-        tool::<Screenshot>("screenshot", "See a computer's screen, scaled to at most 1280 pixels wide. Every x and y the other tools take is a pixel of this image."),
-        tool::<Click>("click", "Click at a pixel of the screenshot."),
-        tool::<MoveMouse>("move_mouse", "Move the pointer to a pixel of the screenshot, as to hover."),
-        tool::<Drag>("drag", "Hold the left button at one pixel of the screenshot, move to another and let go."),
-        tool::<Scroll>("scroll", "Turn the wheel at a pixel of the screenshot."),
-        tool::<TypeText>("type_text", "Type text, as a keyboard would, where the keyboard's focus is. Click into a field first."),
-        tool::<PressKey>("press_key", "Press keys together, such as `enter`, `ctrl+c` or `alt+tab`."),
+        tool::<UseComputer>(
+            "use_computer",
+            "Work a computer's screen, mouse and keyboard: a list of actions, run in order, as Claude's computer toolset has them. `screenshot` shows the whole desktop, every monitor, as one image; every coordinate is a pixel of it. `zoom` shows a region of it, `[x0, y0, x1, y1]`, at full resolution, to read what is small; coordinates stay the screenshot's. Then `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click`, `left_click_drag`, `mouse_move`, `left_mouse_down`, `left_mouse_up`, `cursor_position`, `scroll`, `type`, `key`, `hold_key` and `wait`. End with a `screenshot` to see what happened. The first action that fails stops the rest.",
+        ),
     ]
 }
 
@@ -225,51 +151,56 @@ pub async fn call(state: &State, user: &User, name: &str, arguments: JsonObject)
             let lock_timeout_seconds = within("lock_timeout_seconds", shell.lock_timeout_seconds)?;
             (shell.computer, Action::Shell { channel: shell.channel, command: shell.command, timeout_seconds, lock_timeout_seconds })
         }
-        "screenshot" => (parameters::<Screenshot>(arguments)?.computer, Action::Screenshot),
-        "click" => {
-            let click: Click = parameters(arguments)?;
-            let count = click.count.unwrap_or(1);
-            if !(1..=3).contains(&count) {
-                return Err(Failure::Parameters("`count` is 1 to 3".to_string()));
-            }
-            (click.computer, Action::Click { x: click.x, y: click.y, button: click.button, count })
-        }
-        "move_mouse" => {
-            let moved: MoveMouse = parameters(arguments)?;
-            (moved.computer, Action::MoveMouse { x: moved.x, y: moved.y })
-        }
-        "drag" => {
-            let drag: Drag = parameters(arguments)?;
-            (drag.computer, Action::Drag { from_x: drag.from_x, from_y: drag.from_y, to_x: drag.to_x, to_y: drag.to_y })
-        }
-        "scroll" => {
-            let scroll: Scroll = parameters(arguments)?;
-            let amount = scroll.amount.unwrap_or(3);
-            if !(1..=50).contains(&amount) {
-                return Err(Failure::Parameters("`amount` is 1 to 50".to_string()));
-            }
-            (scroll.computer, Action::Scroll { x: scroll.x, y: scroll.y, direction: scroll.direction, amount })
-        }
-        "type_text" => {
-            let typed: TypeText = parameters(arguments)?;
-            if !(1..=TEXT_MAX).contains(&typed.text.chars().count()) {
-                return Err(Failure::Parameters(format!("`text` is 1 to {TEXT_MAX} characters")));
-            }
-            (typed.computer, Action::TypeText { text: typed.text })
-        }
-        "press_key" => {
-            let pressed: PressKey = parameters(arguments)?;
-            if pressed.keys.trim().is_empty() {
-                return Err(Failure::Parameters("`keys` is empty".to_string()));
-            }
-            (pressed.computer, Action::PressKey { keys: pressed.keys })
+        "use_computer" => {
+            let using: UseComputer = parameters(arguments)?;
+            checked(&using.actions)?;
+            (using.computer, Action::Computer { steps: using.actions })
         }
         _ => return Err(Failure::Parameters(format!("no tool named {name}"))),
     };
     let pool = state.store.pool(&state.client).await?;
     let id = usable(state, pool, user, &computer).await?;
+    let asked = match &action {
+        Action::Computer { steps } => steps.iter().map(|step| serde_json::to_value(step).ok().and_then(|value| value.get("action").and_then(Value::as_str).map(str::to_string)).unwrap_or_default()).collect(),
+        Action::Shell { .. } => Vec::new(),
+    };
     let outcome = state.links.ask(id, &computer, user.named(), action).await?;
-    Ok(said(&computer, outcome))
+    Ok(said(&computer, &asked, outcome))
+}
+
+/// The actions, checked before any is sent: their count, and each one's
+/// numbers and text.
+fn checked(steps: &[Step]) -> Result<(), Failure> {
+    if !(1..=ACTIONS_MAX).contains(&steps.len()) {
+        return Err(Failure::Parameters(format!("`actions` holds 1 to {ACTIONS_MAX} actions")));
+    }
+    for (index, step) in steps.iter().enumerate() {
+        let wrong = |why: String| Failure::Parameters(format!("action {} is wrong: {why}", index + 1));
+        match step {
+            Step::Zoom { region: [x0, y0, x1, y1] } if x0 >= x1 || y0 >= y1 => return Err(wrong("a zoom's `region` is `[x0, y0, x1, y1]`, its top left corner before its bottom right".to_string())),
+            Step::Scroll { scroll_amount, .. } if !(1..=100).contains(scroll_amount) => return Err(wrong("`scroll_amount` is 1 to 100".to_string())),
+            Step::Type { text } if !(1..=TEXT_MAX).contains(&text.chars().count()) => return Err(wrong(format!("`text` is 1 to {TEXT_MAX} characters"))),
+            Step::Key { text, repeat } => {
+                if text.trim().is_empty() {
+                    return Err(wrong("`text` names a key".to_string()));
+                }
+                if repeat.is_some_and(|repeat| !(1..=100).contains(&repeat)) {
+                    return Err(wrong("`repeat` is 1 to 100".to_string()));
+                }
+            }
+            Step::HoldKey { text, duration } => {
+                if text.trim().is_empty() {
+                    return Err(wrong("`text` names a key".to_string()));
+                }
+                if !(0.0..=LONGEST_HOLD).contains(duration) {
+                    return Err(wrong(format!("`duration` is 0 to {LONGEST_HOLD} seconds")));
+                }
+            }
+            Step::Wait { duration } if !(0.0..=LONGEST_HOLD).contains(duration) => return Err(wrong(format!("`duration` is 0 to {LONGEST_HOLD} seconds"))),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The id of the computer named `name`, if `user` may use it (rule 1);
@@ -306,8 +237,9 @@ async fn list_computers(state: &State, user: &User, asked: ListComputers) -> Res
             if let Some(hello) = hello {
                 listed["os"] = json!(hello.os);
                 listed["host"] = json!(hello.host);
-                if let Some(screen) = hello.screen {
-                    listed["screenshot_size"] = json!(scaled(screen));
+                listed["monitors"] = json!(hello.monitors);
+                if let Some(desktop) = hello.desktop {
+                    listed["screenshot_size"] = json!(scaled(desktop.size()));
                 }
             }
             listed
@@ -316,8 +248,9 @@ async fn list_computers(state: &State, user: &User, asked: ListComputers) -> Res
     Ok(CallToolResult::structured(json!({ "computers": computers, "more_before": page.more_before, "more_after": page.more_after })))
 }
 
-/// What the link answered, as the tool's result.
-fn said(computer: &str, outcome: Outcome) -> CallToolResult {
+/// What the link answered, as the tool's result. `asked` names each action
+/// of a `use_computer`, in order.
+fn said(computer: &str, asked: &[String], outcome: Outcome) -> CallToolResult {
     match outcome {
         Outcome::Shell(shelled) => {
             let ended = if shelled.timed_out {
@@ -331,11 +264,33 @@ fn said(computer: &str, outcome: Outcome) -> CallToolResult {
             let output = if shelled.output.is_empty() { "(no output)".to_string() } else { shelled.output };
             CallToolResult::success(vec![ContentBlock::text(format!("{output}\n\n[{ended}; the working directory is {}]", shelled.directory))])
         }
-        Outcome::Screenshot(shot) => CallToolResult::success(vec![
-            ContentBlock::image(shot.png, "image/png"),
-            ContentBlock::text(format!("The screen of {computer:?}, {}×{} pixels: every x and y you give is a pixel of this image.", shot.size.width, shot.size.height)),
-        ]),
-        Outcome::Done(done) => CallToolResult::success(vec![ContentBlock::text(done)]),
+        Outcome::Computer(stepped) => {
+            let mut content = Vec::new();
+            let mut failed = false;
+            for (index, action) in asked.iter().enumerate() {
+                let number = index + 1;
+                match stepped.get(index) {
+                    Some(Stepped::Image(shot)) if action == "zoom" => {
+                        content.push(ContentBlock::text(format!("{number}. zoom: {}×{} pixels of {computer:?}'s desktop; coordinates are still the screenshot's", shot.size.width, shot.size.height)));
+                        content.push(ContentBlock::image(shot.png.clone(), "image/png"));
+                    }
+                    Some(Stepped::Image(shot)) => {
+                        content.push(ContentBlock::text(format!("{number}. {action}: {computer:?}'s desktop, {}×{} pixels; every coordinate is a pixel of this image", shot.size.width, shot.size.height)));
+                        content.push(ContentBlock::image(shot.png.clone(), "image/png"));
+                    }
+                    Some(Stepped::Done(done)) => content.push(ContentBlock::text(format!("{number}. {action}: {done}"))),
+                    Some(Stepped::Error(error)) => {
+                        failed = true;
+                        content.push(ContentBlock::text(format!("{number}. {action}: {error}")));
+                    }
+                    None => {
+                        failed = true;
+                        content.push(ContentBlock::text(format!("{number}. {action}: {NOT_RUN}")));
+                    }
+                }
+            }
+            if failed { CallToolResult::error(content) } else { CallToolResult::success(content) }
+        }
         Outcome::Error(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
     }
 }
@@ -357,17 +312,37 @@ mod tests {
         assert!(parameters::<Shell>(json!({"computer": "desk", "command": "ls"}).as_object().cloned().expect("an object")).is_err(), "the channel is required");
         assert_eq!(within("lock_timeout_seconds", None).expect("the default"), 120);
         assert!(within("lock_timeout_seconds", Some(3601)).is_err() && within("timeout_seconds", Some(0)).is_err());
-        let click: Click = parameters(json!({"computer": "desk", "x": 1, "y": 2}).as_object().cloned().expect("an object")).expect("parsed");
-        assert_eq!(click.button, Button::Left);
-        assert!(parameters::<Screenshot>(json!({"computer": "desk", "zoom": 2}).as_object().cloned().expect("an object")).is_err());
+        let using: UseComputer = parameters(json!({"computer": "desk", "actions": [{"action": "left_click", "coordinate": [1, 2]}, {"action": "screenshot"}]}).as_object().cloned().expect("an object")).expect("parsed");
+        assert_eq!(using.actions.len(), 2);
+        assert!(parameters::<UseComputer>(json!({"computer": "desk", "actions": [], "zoom": 2}).as_object().cloned().expect("an object")).is_err());
         let listed: ListComputers = parameters(JsonObject::new()).expect("parsed");
         assert_eq!((listed.count, listed.after, listed.before), (None, None, None));
     }
 
     #[test]
     fn a_command_says_how_it_ended_and_where() {
-        let result = said("desk", Outcome::Shell(remote_computer_protocol::Shelled { output: String::new(), exit_code: Some(1), directory: "/home".into(), timed_out: false }));
+        let result = said("desk", &[], Outcome::Shell(remote_computer_protocol::Shelled { output: String::new(), exit_code: Some(1), directory: "/home".into(), timed_out: false }));
         let text = serde_json::to_string(&result).expect("written");
         assert!(text.contains("(no output)") && text.contains("exit code 1") && text.contains("/home"), "{text}");
+    }
+
+    #[test]
+    fn actions_are_checked_before_any_is_sent() {
+        assert!(checked(&[]).is_err());
+        assert!(checked(&vec![Step::Screenshot; ACTIONS_MAX + 1]).is_err());
+        assert!(checked(&[Step::Zoom { region: [10, 10, 5, 20] }]).is_err());
+        assert!(checked(&[Step::Wait { duration: 301.0 }]).is_err());
+        assert!(checked(&[Step::Key { text: "Return".into(), repeat: Some(0) }]).is_err());
+        assert!(checked(&[Step::Type { text: String::new() }]).is_err());
+        assert!(checked(&[Step::Zoom { region: [0, 0, 10, 10] }, Step::Key { text: "ctrl+s".into(), repeat: None }, Step::Wait { duration: 1.5 }]).is_ok());
+    }
+
+    #[test]
+    fn the_actions_after_a_failure_are_said_not_to_have_run() {
+        let asked = ["left_click".to_string(), "type".to_string(), "screenshot".to_string()];
+        let result = said("desk", &asked, Outcome::Computer(vec![Stepped::Done("OK".into()), Stepped::Error("no such key".into())]));
+        let text = serde_json::to_string(&result).expect("written");
+        assert!(text.contains("1. left_click: OK") && text.contains("2. type: no such key") && text.contains(&format!("3. screenshot: {NOT_RUN}")), "{text}");
+        assert_eq!(result.is_error, Some(true));
     }
 }
