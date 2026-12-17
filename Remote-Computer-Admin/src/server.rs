@@ -1,0 +1,60 @@
+//! The MCP server: the admin tool's state, and its tools served.
+
+use std::sync::Arc;
+
+use diverge_sdk::container_proxy::inside::Client;
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+
+use crate::remote::Remote;
+use crate::tools;
+
+/// What every MCP session shares.
+#[derive(Default)]
+pub struct State {
+    /// The proxy, from the inside.
+    pub client: Client,
+    /// Remote-Computer, as reached through the daemon.
+    pub remote: Remote,
+}
+
+/// The server one MCP session is served by.
+#[derive(Clone)]
+pub struct Admin {
+    state: Arc<State>,
+}
+
+impl Admin {
+    /// The server, over the container's state.
+    pub fn new(state: Arc<State>) -> Admin {
+        Admin { state }
+    }
+}
+
+/// The instructions an MCP client is handed on connecting.
+const INSTRUCTIONS: &str = "Administer Remote-Computer: add the computers its users work on, and say who may use each. \
+`add_computer` answers a computer's key and how to start its link there. `list_users` names the users that `allow` and `disallow` take.";
+
+impl ServerHandler for Admin {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(crate::NAME, env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn list_tools(&self, _request: Option<PaginatedRequestParams>, _context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(tools::all()))
+    }
+
+    /// Every call, its own failure its error result, for the caller to read.
+    async fn call_tool(&self, request: CallToolRequestParams, _context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+        if !tools::NAMES.contains(&request.name.as_ref()) {
+            return Err(ErrorData::invalid_params(format!("Remote-Computer-Admin has no tool named {}", request.name), None));
+        }
+        Ok(CallToolResponse::from(match tools::call(&self.state, &request.name, request.arguments.unwrap_or_default()).await {
+            Ok(result) => result,
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
+        }))
+    }
+}

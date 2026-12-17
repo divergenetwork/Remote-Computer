@@ -198,7 +198,11 @@ async fn add(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): 
             admitted(&state, &headers).await?;
             let registered = register::registered().ok_or(Failure::Unregistered)?;
             let pool = state.store.pool(&state.client).await?;
-            let address = state.daemon.address(&state.client, registered).await?;
+            let Some(address) = state.daemon.address(&state.client, registered).await? else {
+                return Err(refused!(
+                    "Remote-Computer's API is not exposed, so no computer could link to it: create its template with an `expose` of its `api` door, on a provider that exposes"
+                ));
+            };
             let (computer, key) = store::add(pool, &body.computer).await?;
             Ok(json!({ "computer": computer.name, "key": key, "address": address }))
         }

@@ -14,9 +14,16 @@ name = "remote-computer-admin"
 path = "src/main.rs"
 
 [dependencies]
+# The container's contract with the proxy beside it: registration, and the
+# daemon, through which Remote-Computer is found and asked.
 diverge-sdk = { workspace = true }
+# The program's door: `/register`, and the MCP server at `/mcp`.
 axum = { workspace = true }
+rmcp = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The registry, asked whether a tool's image is a published Remote-Computer.
+reqwest = { workspace = true }
+futures-util = { workspace = true }
 tokio = { workspace = true, features = ["macros"] }
