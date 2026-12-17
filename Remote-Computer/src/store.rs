@@ -8,7 +8,9 @@
 //!    is known by the hash of the key it presents. Names are unique.
 //! 2. **What its link last said of it** (its hello) and when it was last
 //!    seen are kept beside it.
-//! 3. **Who may use it** is its rules ([`rules`](crate::rules)): each a
+//! 3. **Each user's shell channels** on it: each one's working directory and
+//!    environment ([`channels`](crate::channels)).
+//! 4. **Who may use it** is its rules ([`rules`](crate::rules)): each a
 //!    list, permit or forbid, and who it is for, kept by its
 //!    [`Who::key`]. A rule is in one list at most, once: put in one list,
 //!    it is taken out of the other. A computer removed takes its
@@ -18,13 +20,14 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use diverge_sdk::container_proxy::inside::{Client, Scope};
-use remote_computer_protocol::Hello;
+use remote_computer_protocol::{Environment, Hello};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::OnceCell;
 
+use crate::caller::User;
 use crate::rules::{List, Rules, Who};
 use crate::failure::{Failure, refused};
 
@@ -45,6 +48,14 @@ CREATE TABLE IF NOT EXISTS remote_computer.rules (
     who_key     TEXT NOT NULL,
     who         JSONB NOT NULL,
     PRIMARY KEY (computer_id, list, who_key)
+);
+CREATE TABLE IF NOT EXISTS remote_computer.channels (
+    computer_id BIGINT NOT NULL REFERENCES remote_computer.computers (id) ON DELETE CASCADE,
+    user_name   TEXT NOT NULL,
+    channel     INTEGER NOT NULL,
+    directory   TEXT,
+    environment JSONB NOT NULL DEFAULT '{}',
+    PRIMARY KEY (computer_id, user_name, channel)
 );
 ";
 
@@ -225,6 +236,29 @@ pub async fn clear_rule(pool: &PgPool, name: &str, list: List, who: &Who) -> Res
     if removed.rows_affected() == 0 {
         return Err(refused!("the {} list of {name:?} has no such rule", list.as_str()));
     }
+    Ok(())
+}
+
+/// A channel's working directory and environment: none and nothing, for
+/// a channel never used.
+pub async fn channel(pool: &PgPool, computer: i64, user: &User, channel: u16) -> Result<(Option<String>, Environment), Failure> {
+    let row: Option<(Option<String>, sqlx::types::Json<Environment>)> =
+        sqlx::query_as("SELECT directory, environment FROM remote_computer.channels WHERE computer_id = $1 AND user_name = $2 AND channel = $3").bind(computer).bind(user.named()).bind(i32::from(channel)).fetch_optional(pool).await?;
+    Ok(row.map(|(directory, environment)| (directory, environment.0)).unwrap_or_default())
+}
+
+/// A channel's working directory and environment, kept for its next command.
+pub async fn keep_channel(pool: &PgPool, computer: i64, user: &User, channel: u16, directory: &str, environment: &Environment) -> Result<(), Failure> {
+    sqlx::query(
+        "INSERT INTO remote_computer.channels (computer_id, user_name, channel, directory, environment) VALUES ($1, $2, $3, $4, $5)          ON CONFLICT (computer_id, user_name, channel) DO UPDATE SET directory = EXCLUDED.directory, environment = EXCLUDED.environment",
+    )
+    .bind(computer)
+    .bind(user.named())
+    .bind(i32::from(channel))
+    .bind(directory)
+    .bind(sqlx::types::Json(environment))
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

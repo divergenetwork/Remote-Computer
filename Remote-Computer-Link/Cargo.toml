@@ -17,7 +17,7 @@ path = "src/main.rs"
 [dependencies]
 remote-computer-protocol = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "time", "sync", "fs", "io-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "time", "sync", "fs", "io-util", "signal"] }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true, features = ["sink"] }
 xcap = { workspace = true }

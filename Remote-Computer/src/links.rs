@@ -28,12 +28,12 @@ const ACTION_WAIT: Duration = Duration::from_secs(60);
 const STEP_WAIT: Duration = Duration::from_secs(5);
 
 /// How long `action` may wait for its answer: rule 2. A command waits for
-/// its channel, then for its own timeout, and a minute more, for the link
-/// to kill it and answer. The computer's actions wait for each `wait` and
+/// its own timeout, and a minute more, for the link to kill it and
+/// answer. The computer's actions wait for each `wait` and
 /// `hold_key`, [`STEP_WAIT`] for each action, and a minute more.
 pub fn wait(action: &Action) -> Duration {
     match action {
-        Action::Shell { timeout_seconds, lock_timeout_seconds, .. } => Duration::from_secs(*lock_timeout_seconds + *timeout_seconds) + ACTION_WAIT,
+        Action::Shell { timeout_seconds, .. } => Duration::from_secs(*timeout_seconds) + ACTION_WAIT,
         Action::Computer { steps } => Duration::from_secs_f64(steps.iter().map(Step::holds).sum::<f64>()) + STEP_WAIT * steps.len() as u32 + ACTION_WAIT,
     }
 }
@@ -199,8 +199,8 @@ mod tests {
     }
 
     #[test]
-    fn a_command_waits_for_its_channel_its_own_timeout_and_a_minute() {
-        assert_eq!(wait(&Action::Shell { channel: 0, command: "x".into(), timeout_seconds: 120, lock_timeout_seconds: 30 }), Duration::from_secs(210));
+    fn a_command_waits_for_its_own_timeout_and_a_minute() {
+        assert_eq!(wait(&Action::Shell { command: "x".into(), timeout_seconds: 120, directory: None, environment: Default::default() }), Duration::from_secs(180));
         assert_eq!(wait(&Action::Computer { steps: vec![Step::Screenshot] }), Duration::from_secs(65));
         assert_eq!(wait(&Action::Computer { steps: vec![Step::Wait { duration: 10.0 }, Step::Screenshot] }), Duration::from_secs(80));
     }

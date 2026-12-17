@@ -5,7 +5,7 @@
 //!
 //! 1. **Every shell command and every step is printed when it begins**, as
 //!    one line: the time, the user it is for and what it does, such as
-//!    `[12:03:04] agent Fred · shell #1 · ls -la` or
+//!    `[12:03:04] agent Fred · shell · ls -la` or
 //!    `[12:03:05] agent Fred · left_click 640,360`.
 //! 2. **One that fails is printed again**, with why.
 //! 3. **What a user sent is printed as text, and only as text**: a control
@@ -34,13 +34,13 @@ pub fn note(text: &str) {
 }
 
 /// A shell command, as it begins: rule 1.
-pub fn shell(user: &str, channel: u16, command: &str) {
-    line(&format!("{} · shell #{channel} · {}", clean(user), clean(command.trim())));
+pub fn shell(user: &str, command: &str) {
+    line(&format!("{} · shell · {}", clean(user), clean(command.trim())));
 }
 
 /// A shell command that could not be run, and why: rule 2.
-pub fn shell_failed(user: &str, channel: u16, why: &str) {
-    line(&format!("{} · shell #{channel} · failed: {}", clean(user), clean(why)));
+pub fn shell_failed(user: &str, why: &str) {
+    line(&format!("{} · shell · failed: {}", clean(user), clean(why)));
 }
 
 /// A step of the computer's, as it begins: rule 1.

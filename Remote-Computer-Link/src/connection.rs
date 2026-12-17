@@ -194,26 +194,25 @@ async fn session(options: &Options, screen: &Screen, shells: &Arc<Shells>) -> En
 /// `answers`: rules 5 and 6. A shell command is printed here; the steps of
 /// the computer are printed by the desk, each as it begins.
 fn answer(request: Request, screen: Screen, shells: Arc<Shells>, answers: mpsc::UnboundedSender<Answer>) {
-    if let Action::Shell { channel, command, .. } = &request.action {
-        print::shell(&request.user, *channel, command);
+    let shell = matches!(request.action, Action::Shell { .. });
+    if let Action::Shell { command, .. } = &request.action {
+        print::shell(&request.user, command);
     }
     tokio::spawn(async move {
         let Request { id, user, action } = request;
-        let (asker, channel) = (user.clone(), match &action {
-            Action::Shell { channel, .. } => Some(*channel),
-            Action::Computer { .. } => None,
-        });
+        let asker = user.clone();
         let work = tokio::spawn(async move {
             match action {
-                Action::Shell { channel, command, timeout_seconds, lock_timeout_seconds } => shells.run(&user, channel, &command, timeout_seconds, lock_timeout_seconds).await,
+                Action::Shell { command, timeout_seconds, directory, environment } => shells.run(&command, timeout_seconds, directory.as_deref(), &environment).await,
                 Action::Computer { steps } => screen.computer(&user, steps).await.map_or_else(Outcome::Error, Outcome::Computer),
             }
         });
         let outcome = work.await.unwrap_or_else(|_| Outcome::Error("The link failed while doing it.".to_string()));
         if let Outcome::Error(why) = &outcome {
-            match channel {
-                Some(channel) => print::shell_failed(&asker, channel, why),
-                None => print::note(&format!("{} · the computer's steps failed: {}", print::clean(&asker), print::clean(why))),
+            if shell {
+                print::shell_failed(&asker, why);
+            } else {
+                print::note(&format!("{} · the computer's steps failed: {}", print::clean(&asker), print::clean(why)));
             }
         }
         let _ = answers.send(Answer { id, outcome });
@@ -234,17 +233,19 @@ mod tests {
 
     /// The screen, served on a thread of its own, and the shells, for a
     /// link under test.
-    fn parts(name: &str) -> (Screen, Shells) {
+    fn parts(name: &str) -> (Screen, Shells, std::path::PathBuf) {
         let (screen, desk) = crate::screen::desk();
         std::thread::spawn(move || desk.serve());
-        (screen, Shells::new(std::env::temp_dir().join(format!("remote-computer-link-connection-{}-{name}", std::process::id()))))
+        let folder = std::env::temp_dir().join(format!("remote-computer-link-connection-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        (screen, Shells::new(folder.clone()), folder)
     }
 
     #[tokio::test]
     async fn the_link_says_hello_and_answers_what_it_is_asked() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let port = listener.local_addr().expect("the port").port();
-        let (screen, shells) = parts("answers");
+        let (screen, shells, folder) = parts("answers");
         let link = tokio::spawn(run(options(port, "the-key"), screen, shells));
         let (stream, _) = listener.accept().await.expect("the link connects");
         let checked = |request: &Asked, response: Response| -> Result<Response, ErrorResponse> {
@@ -258,7 +259,7 @@ mod tests {
         assert_eq!((hello.protocol, hello.link.as_str(), hello.os.as_str()), (VERSION, env!("CARGO_PKG_VERSION"), std::env::consts::OS));
         // A request that does not read is ignored; the next is answered.
         socket.send(Message::text("{\"not\": \"a request\"}")).await.expect("sent");
-        let request = Request { id: 7, user: "agent Test".into(), action: Action::Shell { channel: 3, command: "echo linked".into(), timeout_seconds: 60, lock_timeout_seconds: 60 } };
+        let request = Request { id: 7, user: "agent Test".into(), action: Action::Shell { command: "echo linked".into(), timeout_seconds: 60, directory: None, environment: Default::default() } };
         socket.send(Message::text(serde_json::to_string(&request).expect("JSON"))).await.expect("sent");
         let answer = loop {
             match socket.next().await {
@@ -270,13 +271,14 @@ mod tests {
         let FromLink::Answer(Answer { id: 7, outcome: Outcome::Shell(shelled) }) = answer else { panic!("{answer:?}") };
         assert_eq!((shelled.output.trim(), shelled.exit_code), ("linked", Some(0)));
         link.abort();
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[tokio::test]
     async fn a_refused_key_ends_the_link() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let port = listener.local_addr().expect("the port").port();
-        let (screen, shells) = parts("refused");
+        let (screen, shells, folder) = parts("refused");
         let link = tokio::spawn(run(options(port, "a-wrong-key"), screen, shells));
         let (stream, _) = listener.accept().await.expect("the link connects");
         let refuse = |_: &Asked, _: Response| -> Result<Response, ErrorResponse> {
@@ -287,5 +289,6 @@ mod tests {
         let _ = tokio_tungstenite::accept_hdr_async(stream, refuse).await;
         let code = tokio::time::timeout(Duration::from_secs(10), link).await.expect("the link ends").expect("it ran");
         assert_eq!(code, 1);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

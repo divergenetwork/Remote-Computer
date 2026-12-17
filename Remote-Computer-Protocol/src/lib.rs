@@ -19,10 +19,15 @@
 //!    names and parameters: [`Step`]. One [`Action::Computer`] is a list of
 //!    them, run in order, one at a time; the first that fails ends it, and
 //!    its answer holds an outcome for each step that ran.
-//! 5. **Each user's shell is their own**: a shell's channel is the user's,
-//!    and the same channel of two users is two shells.
+//! 5. **A command carries its shell's state**: the directory it starts in
+//!    and the environment it starts with, as changes from the link's own
+//!    ([`Environment`]); its answer, the directory and the environment it
+//!    ended with. The link keeps nothing between commands: whose shell it
+//!    is, and in which channel, is the tool's.
 //! 6. Keeping the connection alive is the WebSocket's own pings, not a
 //!    message here.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +42,7 @@ pub const MOST_PIXELS: u64 = 1_150_000;
 pub const LONGEST_HOLD: f64 = 300.0;
 
 /// The protocol's version, said in the hello: a link of another is refused.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// A size, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,14 +244,26 @@ impl Step {
     }
 }
 
+/// An environment, as changes from the link's own: each variable's value,
+/// or `null` for one taken away. Rule 5.
+pub type Environment = BTreeMap<String, Option<String>>;
+
 /// One thing a user asks of the computer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
-    /// A command, in the user's channel (rule 5): bash on Linux and macOS,
-    /// PowerShell on Windows. It waits for its channel at most
-    /// `lock_timeout_seconds`, and is not run past that.
-    Shell { channel: u16, command: String, timeout_seconds: u64, lock_timeout_seconds: u64 },
+    /// A command, run once: bash on Linux and macOS, PowerShell on Windows.
+    /// It starts in `directory` (the user's home where absent) with
+    /// `environment` (rule 5), and is killed, with all it started, past
+    /// `timeout_seconds`.
+    Shell {
+        command: String,
+        timeout_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        environment: Environment,
+    },
     /// The computer's actions, in order (rule 4).
     Computer { steps: Vec<Step> },
 }
@@ -269,8 +286,13 @@ pub struct Shelled {
     pub output: String,
     /// Its exit code; none when it was killed.
     pub exit_code: Option<i32>,
-    /// The channel's working directory after it.
+    /// The working directory after it: where it started, where it was
+    /// killed.
     pub directory: String,
+    /// The environment after it, as changes from the link's own (rule 5):
+    /// what it started with, where it was killed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub environment: Environment,
     /// Whether it ran past its timeout, and was killed.
     pub timed_out: bool,
 }
@@ -343,7 +365,8 @@ mod tests {
             desktop: Some(Desktop { x: -2560, y: 0, width: 7680, height: 2880 }),
             monitors: 6,
         }));
-        round(&Request { id: 7, user: "agent Fred".into(), action: Action::Shell { channel: 1, command: "ls".into(), timeout_seconds: 120, lock_timeout_seconds: 120 } });
+        round(&Request { id: 7, user: "agent Fred".into(), action: Action::Shell { command: "ls".into(), timeout_seconds: 120, directory: Some("/home/fred".into()), environment: Environment::from([("A".into(), Some("1".into())), ("PATH_OLD".into(), None)]) } });
+        round(&Request { id: 7, user: "agent Fred".into(), action: Action::Shell { command: "ls".into(), timeout_seconds: 120, directory: None, environment: Environment::new() } });
         let steps = vec![
             Step::Screenshot,
             Step::Zoom { region: [1, 2, 3, 4] },
@@ -365,7 +388,7 @@ mod tests {
         ];
         round(&Request { id: 8, user: "agent Fred".into(), action: Action::Computer { steps } });
         round(&FromLink::Answer(Answer { id: 9, outcome: Outcome::Computer(vec![Stepped::Image(Shot { png: "AA==".into(), size: Size { width: 1, height: 1 } }), Stepped::Done("OK".into()), Stepped::Error("no screen".into())]) }));
-        round(&FromLink::Answer(Answer { id: 9, outcome: Outcome::Shell(Shelled { output: "x".into(), exit_code: Some(0), directory: "/".into(), timed_out: false }) }));
+        round(&FromLink::Answer(Answer { id: 9, outcome: Outcome::Shell(Shelled { output: "x".into(), exit_code: Some(0), directory: "/".into(), environment: Environment::from([("A".into(), Some("1".into()))]), timed_out: false }) }));
     }
 
     #[test]

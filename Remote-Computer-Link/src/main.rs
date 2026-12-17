@@ -18,8 +18,12 @@
 //!    closed or its key is refused (exit `1`).
 //! 4. **The screen is served on the main thread** ([`screen`]), and
 //!    everything else on a runtime beside it.
+//! 5. **It ends cleanly**: on Ctrl+C, its window closed, a shutdown or a
+//!    logoff, a `SIGTERM` or a `SIGHUP`, and a key refused, it removes its
+//!    temporary folder ([`files`]) and exits.
 
 mod connection;
+mod files;
 mod print;
 mod screen;
 mod shell;
@@ -142,13 +146,63 @@ fn main() {
     };
     print::note(&format!("remote-computer-link {}: every action its users take on this computer is printed here; close this window or press Ctrl+C to end their access", env!("CARGO_PKG_VERSION")));
     let (screen, desk) = screen::desk();
-    let shells = shell::Shells::new(std::env::temp_dir().join("remote-computer-link"));
+    let (folder, held) = match files::own() {
+        Ok(own) => own,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "remote-computer-link: the folder for shell commands' files could not be made in {}: {error}", std::env::temp_dir().display());
+            std::process::exit(1);
+        }
+    };
+    let shells = shell::Shells::new(folder.clone());
+    // Rule 5.
+    let ended = folder.clone();
+    runtime.spawn(async move {
+        stopped().await;
+        print::note("stopped: no one has access to this computer through the link now");
+        files::remove(&ended);
+        std::process::exit(0);
+    });
     runtime.spawn(async move {
         let code = connection::run(Options { address, socket, key }, screen, shells).await;
+        files::remove(&folder);
         std::process::exit(code);
     });
-    // Rule 4: until no one is left to ask it.
+    // Rule 4: until no one is left to ask it. The folder's lock is held as
+    // long.
     desk.serve();
+    drop(held);
+}
+
+/// Until the person, or the system, ends the link: rule 5. A signal that
+/// cannot be listened for is not waited on; where none can, never.
+async fn stopped() {
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
+        let (mut c, mut broken, mut closed) = (ctrl_c().ok(), ctrl_break().ok(), ctrl_close().ok());
+        let (mut logged_off, mut shut_down) = (ctrl_logoff().ok(), ctrl_shutdown().ok());
+        tokio::select! {
+            Some(()) = async { c.as_mut()?.recv().await } => {}
+            Some(()) = async { broken.as_mut()?.recv().await } => {}
+            Some(()) = async { closed.as_mut()?.recv().await } => {}
+            Some(()) = async { logged_off.as_mut()?.recv().await } => {}
+            Some(()) = async { shut_down.as_mut()?.recv().await } => {}
+            else => std::future::pending::<()>().await,
+        }
+    }
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (mut interrupted, mut terminated, mut hung_up) = (signal(SignalKind::interrupt()).ok(), signal(SignalKind::terminate()).ok(), signal(SignalKind::hangup()).ok());
+        tokio::select! {
+            Some(()) = async { interrupted.as_mut()?.recv().await } => {}
+            Some(()) = async { terminated.as_mut()?.recv().await } => {}
+            Some(()) = async { hung_up.as_mut()?.recv().await } => {}
+            else => std::future::pending::<()>().await,
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 #[cfg(test)]

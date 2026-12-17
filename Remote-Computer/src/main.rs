@@ -11,6 +11,7 @@
 
 mod api;
 mod caller;
+mod channels;
 mod daemon;
 mod desktop;
 mod eligible;

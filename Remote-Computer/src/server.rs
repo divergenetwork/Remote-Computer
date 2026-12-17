@@ -8,6 +8,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 
 use crate::caller;
+use crate::channels::Channels;
 use crate::daemon::Daemon;
 use crate::desktop::Desktops;
 use crate::links::Links;
@@ -27,6 +28,8 @@ pub struct State {
     pub links: Links,
     /// Each computer's desktop lock.
     pub desktops: Desktops,
+    /// Each channel's queue.
+    pub channels: Channels,
 }
 
 /// The server one MCP session is served by: every session is a clone of

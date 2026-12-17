@@ -184,7 +184,7 @@ pub async fn call(state: &State, user: &User, name: &str, arguments: JsonObject)
             }
             let timeout_seconds = within("timeout_seconds", shell.timeout_seconds)?;
             let lock_timeout_seconds = within("lock_timeout_seconds", shell.lock_timeout_seconds)?;
-            (shell.computer, Action::Shell { channel: shell.channel, command: shell.command, timeout_seconds, lock_timeout_seconds })
+            return run(state, user, shell, timeout_seconds, lock_timeout_seconds).await;
         }
         "acquire_use_computer_lock" => {
             let acquire: Acquire = parameters(arguments)?;
@@ -227,6 +227,24 @@ pub async fn call(state: &State, user: &User, name: &str, arguments: JsonObject)
     };
     let outcome = state.links.ask(id, &computer, user.named(), action).await?;
     Ok(said(&computer, &asked, outcome))
+}
+
+/// `shell`: the channel's turn (rule 3 of [`channels`](crate::channels)),
+/// its directory and environment sent with the command, and what the command
+/// ended with kept for the channel's next.
+async fn run(state: &State, user: &User, shell: Shell, timeout_seconds: u64, lock_timeout_seconds: u64) -> Result<CallToolResult, Failure> {
+    let pool = state.store.pool(&state.client).await?;
+    let id = usable(state, pool, user, &shell.computer).await?;
+    let _turn = state.channels.turn(id, user, shell.channel, std::time::Duration::from_secs(lock_timeout_seconds)).await?;
+    let (directory, environment) = store::channel(pool, id, user, shell.channel).await?;
+    let action = Action::Shell { command: shell.command, timeout_seconds, directory, environment };
+    let outcome = state.links.ask(id, &shell.computer, user.named(), action).await?;
+    if let Outcome::Shell(shelled) = &outcome
+        && !shelled.timed_out
+    {
+        store::keep_channel(pool, id, user, shell.channel, &shelled.directory, &shelled.environment).await?;
+    }
+    Ok(said(&shell.computer, &[], outcome))
 }
 
 /// The actions, checked before any is sent: their count, and each one's
@@ -382,7 +400,7 @@ mod tests {
 
     #[test]
     fn a_command_says_how_it_ended_and_where() {
-        let result = said("desk", &[], Outcome::Shell(remote_computer_protocol::Shelled { output: String::new(), exit_code: Some(1), directory: "/home".into(), timed_out: false }));
+        let result = said("desk", &[], Outcome::Shell(remote_computer_protocol::Shelled { output: String::new(), exit_code: Some(1), directory: "/home".into(), environment: Default::default(), timed_out: false }));
         let text = serde_json::to_string(&result).expect("written");
         assert!(text.contains("(no output)") && text.contains("exit code 1") && text.contains("/home"), "{text}");
     }

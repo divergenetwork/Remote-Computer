@@ -1,51 +1,48 @@
 //! Shell commands, run for the link's users: bash on Linux and macOS,
 //! PowerShell on Windows.
 //!
-//! Each call runs one command in a shell of its own, and what a shell would
-//! have kept from one command to the next is kept here instead, in memory,
-//! for the link's life.
+//! Each command runs once, in a shell of its own. What a shell would keep
+//! from one command to the next, its directory and its environment, the
+//! command carries in and its answer carries out (the protocol's rule 5);
+//! the link keeps nothing between commands.
 //!
 //! The rules:
 //!
-//! 1. **A channel is a user's own** (the protocol's rule 4): the same channel
-//!    of two users is two shells, and two channels of one user are two
-//!    shells.
-//! 2. **The working directory is kept**, as the command left it: a `cd`
-//!    holds for the channel's next command, however the command ended,
-//!    except where it was killed. A channel's first command runs in the
-//!    home directory of the person running the link; a kept directory that
-//!    is gone is the home directory again, and the output says so.
-//! 3. **The environment is kept**, as the command left it: an `export` (or
-//!    `$env:NAME = ...`) holds, and so does an `unset` (or `Remove-Item
-//!    env:NAME`). It is kept as its difference from the link's own
-//!    environment. Nothing else is kept: a function, an alias, a variable
-//!    that is not exported, a process left running.
-//! 4. **A channel runs one command at a time**, in the order they came;
-//!    channels run beside each other. A command waits for its channel at
-//!    most its `lock_timeout_seconds`, and past that is not run.
+//! 1. **Commands run beside each other**: nothing in the link orders them,
+//!    or knows whose shell or channel one is.
+//! 2. **A command starts in its directory**, or the home directory of the
+//!    person running the link where it names none. A directory that is gone
+//!    is the home directory, and the output says so.
+//! 3. **A command starts with the link's own environment and its changes**:
+//!    a variable with a value is set, and one with none is taken away.
+//! 4. **Its answer is where it ended**: the directory it left (with every
+//!    link followed), and its environment, as changes from the link's own
+//!    (an `export` or `$env:NAME = ...` is a value, an `unset` or
+//!    `Remove-Item env:NAME` is none). Nothing else is kept: a function, an
+//!    alias, a variable that is not exported, a process left running.
 //! 5. **The output is stdout and stderr together, in the order written**,
 //!    through one file and not a pipe, so a process the command leaves
 //!    running does not hold the call open. One longer than [`SHOWN`]
 //!    characters keeps its first [`HEAD`] and its last [`TAIL`], with a line
 //!    between saying how much was cut, and the whole of it is left in its
-//!    file, which that line names.
+//!    file, which that line names; any other output file is removed once its
+//!    answer is made.
 //! 6. **A timeout kills everything the command started**, and not the shell
 //!    alone: its process group on Linux and macOS, its process tree on
-//!    Windows. What is kept is then as it was before the command.
+//!    Windows. Its answer is then the directory and environment it started
+//!    with.
 //! 7. **A command that fails is not the link's failure**: its output and
 //!    exit code are the answer. The answer is an error only where the
 //!    command could not be run at all.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use remote_computer_protocol::{Outcome, Shelled};
-use tokio::sync::Mutex;
+use remote_computer_protocol::{Environment, Outcome, Shelled};
 
 /// How long a command may run at most, in seconds: an hour.
 const LONGEST: u64 = 3600;
@@ -66,9 +63,10 @@ pub const TAIL: usize = 20_000;
 const VOLATILE: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_"];
 
 /// The variables PowerShell sets for itself, which are no part of what a
-/// command left.
+/// command left: `PSExecutionPolicyPreference` is set by the
+/// `-ExecutionPolicy` the link starts it with.
 #[cfg(windows)]
-const VOLATILE: &[&str] = &["PSModulePath"];
+const VOLATILE: &[&str] = &["PSModulePath", "PSExecutionPolicyPreference"];
 
 /// What every command is run with, so that nothing waits for a person at a
 /// terminal that is not there.
@@ -152,99 +150,62 @@ static COUNT: AtomicU64 = AtomicU64::new(0);
 /// An environment: each variable's value, by its name.
 type Env = BTreeMap<String, String>;
 
-/// The exported environment kept, as its difference from the link's own:
-/// rule 3.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Kept {
-    /// The variables a command set, or changed.
-    set: Env,
-    /// The variables of the link's own a command unset.
-    unset: BTreeSet<String>,
-}
-
-/// What is kept of one channel: rules 2 and 3.
-#[derive(Debug, Default)]
-struct Channel {
-    /// The directory its last command left, where one did.
-    directory: Option<PathBuf>,
-    /// The environment its commands left.
-    kept: Kept,
-}
-
-/// Each channel, by its user and its number.
-type Channels = HashMap<(String, u16), Arc<Mutex<Channel>>>;
-
-/// Every user's channels, and what every command starts from.
+/// What every command starts from.
 pub struct Shells {
-    /// Each channel, by its user and its number, made when it is first
-    /// named. Its lock is its queue (rule 4): a tokio mutex is granted in
-    /// the order it was asked for.
-    channels: std::sync::Mutex<Channels>,
-    /// The environment every command starts from.
+    /// The link's own environment, which every command's changes are laid
+    /// over and measured from.
     base: Env,
-    /// Where a channel's first command runs.
+    /// Where a command runs that names no directory.
     home: PathBuf,
     /// Where the files of runs are made.
     folder: PathBuf,
 }
 
 impl Shells {
-    /// The shells of a link that has run none yet, with its runs' files in
-    /// `folder`.
+    /// What commands start from, with their files in `folder`.
     pub fn new(folder: PathBuf) -> Shells {
         let inherited = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
         let home = std::env::home_dir().filter(|home| home.is_dir()).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
-        Shells { channels: std::sync::Mutex::default(), base: base_of(inherited), home, folder }
+        Shells { base: base_of(inherited), home, folder }
     }
 
-    /// The channel `channel` of `user`.
-    fn channel(&self, user: &str, channel: u16) -> Arc<Mutex<Channel>> {
-        self.channels.lock().unwrap_or_else(PoisonError::into_inner).entry((user.to_string(), channel)).or_default().clone()
-    }
-
-    /// Run `command` on `user`'s channel `channel`, for `timeout_seconds` at
-    /// most (from 1 to an hour), once the channel is free, waiting for it
-    /// `lock_timeout_seconds` at most (from 1 to an hour); and answer how it
-    /// went.
-    pub async fn run(&self, user: &str, channel: u16, command: &str, timeout_seconds: u64, lock_timeout_seconds: u64) -> Outcome {
-        match self.shell(user, channel, command, timeout_seconds, lock_timeout_seconds).await {
+    /// Run `command` once, in `directory`, with `environment`, for
+    /// `timeout_seconds` at most (from 1 to an hour), and answer how it went.
+    pub async fn run(&self, command: &str, timeout_seconds: u64, directory: Option<&str>, environment: &Environment) -> Outcome {
+        match self.shell(command, timeout_seconds, directory, environment).await {
             Ok(shelled) => Outcome::Shell(shelled),
             Err(why) => Outcome::Error(why),
         }
     }
 
     /// [`Shells::run`], with its failure as a sentence.
-    async fn shell(&self, user: &str, channel: u16, command: &str, timeout_seconds: u64, lock_timeout_seconds: u64) -> Result<Shelled, String> {
+    async fn shell(&self, command: &str, timeout_seconds: u64, directory: Option<&str>, environment: &Environment) -> Result<Shelled, String> {
         if command.trim().is_empty() {
             return Err("The command is empty, so nothing was run.".to_string());
         }
         let seconds = timeout_seconds.clamp(1, LONGEST);
-        // Rule 4.
-        let wait = lock_timeout_seconds.clamp(1, LONGEST);
-        let number = channel;
-        let channel = self.channel(user, channel);
-        let Ok(mut channel) = tokio::time::timeout(Duration::from_secs(wait), channel.lock()).await else {
-            return Err(format!("channel {number} was still running another command after {wait} seconds, so this one was not run: wait longer with `lock_timeout_seconds`, or run it on another channel"));
-        };
         // Rule 2.
-        let (before, gone) = match &channel.directory {
-            Some(kept) if kept.is_dir() => (kept.clone(), None),
-            gone => (self.home.clone(), gone.clone()),
+        let (before, gone) = match directory.map(PathBuf::from) {
+            None => (self.home.clone(), None),
+            Some(asked) if asked.is_absolute() && asked.is_dir() => (asked, None),
+            Some(gone) => (self.home.clone(), Some(gone)),
         };
-        let ran = run(command, &before, &applied(&self.base, &channel.kept), Duration::from_secs(seconds), &self.folder).await?;
+        // Rule 3.
+        let started = applied(&self.base, environment);
+        let ran = run(command, &before, &started, Duration::from_secs(seconds), &self.folder).await?;
+        // Rules 4 and 6: what it left, or what it started with.
         let after = ran.directory.clone().unwrap_or_else(|| before.clone());
-        if let Some(recorded) = &ran.env {
-            channel.kept = difference(&self.base, recorded);
-        }
-        channel.directory = Some(after.clone());
-        drop(channel);
+        let left = difference(&self.base, ran.env.as_ref().unwrap_or(&started));
         // Rule 5.
         let path = ran.output.clone();
-        let (mut output, was_cut) = tokio::task::spawn_blocking(move || shown(&path))
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|shown| shown.map_err(|error| error.to_string()))
-            .map_err(|error| format!("The command ran, and its output could not be read: {error}."))?;
+        let read = tokio::task::spawn_blocking(move || shown(&path)).await.map_err(|error| error.to_string()).and_then(|shown| shown.map_err(|error| error.to_string()));
+        let (mut output, was_cut) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&ran.output).await;
+                return Err(format!("The command ran, and its output could not be read: {error}."));
+            }
+        };
         if !was_cut {
             let _ = tokio::fs::remove_file(&ran.output).await;
         }
@@ -254,8 +215,14 @@ impl Shells {
             }
             output.push_str(&format!("[the working directory {} is gone, so the command ran in {}]\n", gone.display(), before.display()));
         }
-        Ok(Shelled { output, exit_code: ran.exit, directory: after.to_string_lossy().into_owned(), timed_out: ran.timed_out })
+        Ok(Shelled { output, exit_code: ran.exit, directory: after.to_string_lossy().into_owned(), environment: left, timed_out: ran.timed_out })
     }
+}
+
+/// Whether two variables' names are one: of any case on Windows, whose
+/// names are.
+fn same(one: &str, other: &str) -> bool {
+    if cfg!(windows) { one.eq_ignore_ascii_case(other) } else { one == other }
 }
 
 /// The environment every command starts from, `inherited` being the link's
@@ -266,23 +233,23 @@ fn base_of(inherited: impl Iterator<Item = (String, String)>) -> Env {
     base
 }
 
-/// The environment a command is run with: `base`, with what was `kept` laid
-/// over it.
-fn applied(base: &Env, kept: &Kept) -> Env {
+/// The environment a command is run with: `base`, with `changes` laid over
+/// it (rule 3).
+fn applied(base: &Env, changes: &Environment) -> Env {
     let mut environment = base.clone();
-    environment.retain(|name, _| !kept.unset.contains(name));
-    environment.extend(kept.set.iter().map(|(name, value)| (name.clone(), value.clone())));
+    environment.retain(|name, _| !changes.keys().any(|changed| same(changed, name)));
+    environment.extend(changes.iter().filter_map(|(name, value)| Some((name.clone(), value.clone()?))));
     environment
 }
 
-/// What is kept of the environment a command left, `recorded`: how it
-/// differs from `base`. What the shell sets for itself is no part of it.
-fn difference(base: &Env, recorded: &Env) -> Kept {
-    let kept = |name: &String| !VOLATILE.contains(&name.as_str());
-    Kept {
-        set: recorded.iter().filter(|(name, value)| kept(name) && base.get(*name) != Some(*value)).map(|(name, value)| (name.clone(), value.clone())).collect(),
-        unset: base.keys().filter(|name| kept(name) && !recorded.contains_key(*name)).cloned().collect(),
-    }
+/// The environment a command left, `recorded`, as changes from `base`
+/// (rule 4). What the shell sets for itself is no part of it.
+fn difference(base: &Env, recorded: &Env) -> Environment {
+    let kept = |name: &str| !VOLATILE.iter().any(|volatile| same(volatile, name));
+    let in_base = |name: &str| base.iter().find(|(had, _)| same(had, name)).map(|(_, value)| value);
+    let set = recorded.iter().filter(|(name, value)| kept(name) && in_base(name) != Some(*value)).map(|(name, value)| (name.clone(), Some(value.clone())));
+    let unset = base.keys().filter(|name| kept(name) && !recorded.keys().any(|left| same(left, name))).map(|name| (name.clone(), None));
+    set.chain(unset).collect()
 }
 
 /// The environment the wrapper recorded, read: `NAME=VALUE`, each ended by a
@@ -539,13 +506,15 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_is_kept_as_its_difference() {
+    fn the_environment_is_its_changes_from_the_links() {
         let base = env(&[("PATH", "/bin"), ("HOME", "/root"), ("GONE", "x")]);
         let left = env(&[("PATH", "/bin:/work/bin"), ("HOME", "/root"), ("NEW", "a b\n\"c\"")]);
-        let kept = difference(&base, &left);
-        assert_eq!(kept, Kept { set: env(&[("PATH", "/bin:/work/bin"), ("NEW", "a b\n\"c\"")]), unset: ["GONE".to_string()].into() });
-        assert_eq!(applied(&base, &kept), left);
-        assert_eq!(difference(&base, &base), Kept::default());
+        let changes = difference(&base, &left);
+        assert_eq!(changes, Environment::from([("PATH".into(), Some("/bin:/work/bin".into())), ("NEW".into(), Some("a b\n\"c\"".into())), ("GONE".into(), None)]));
+        assert_eq!(applied(&base, &changes), left);
+        assert_eq!(difference(&base, &base), Environment::new());
+        // A change to one the link has not, taken away, is nothing.
+        assert_eq!(applied(&base, &Environment::from([("NEVER".into(), None)])), base);
     }
 
     #[test]
@@ -574,8 +543,8 @@ mod tests {
             (Shells::new(folder.join(".files")), folder)
         }
 
-        async fn go(shells: &Shells, user: &str, channel: u16, command: &str, seconds: u64) -> Shelled {
-            match shells.run(user, channel, command, seconds, 60).await {
+        async fn go(shells: &Shells, command: &str, seconds: u64, directory: Option<&str>, environment: &Environment) -> Shelled {
+            match shells.run(command, seconds, directory, environment).await {
                 Outcome::Shell(shelled) => shelled,
                 other => panic!("{command}: {other:?}"),
             }
@@ -584,6 +553,11 @@ mod tests {
         /// A command that changes directory, in this platform's shell.
         fn cd(directory: &Path) -> String {
             format!("cd '{}'", directory.display())
+        }
+
+        /// What a shell says, with Windows' line ends as Linux's.
+        fn lines(output: &str) -> String {
+            output.replace("\r\n", "\n")
         }
 
         #[cfg(windows)]
@@ -600,23 +574,37 @@ mod tests {
         const SLEEP: &str = "echo started; sleep 30; echo unreached";
 
         #[tokio::test]
-        async fn a_channel_keeps_its_directory_and_environment_and_no_other_sees_them() {
-            let (shells, folder) = fresh("kept");
+        async fn a_command_answers_where_it_ended_and_the_next_starts_there() {
+            let (shells, folder) = fresh("carried");
             let sub = folder.join("sub");
-            let shelled = go(&shells, "agent Fred", 1, &cd(&sub), 60).await;
-            assert_eq!((shelled.exit_code, shelled.timed_out, shelled.directory.as_str()), (Some(0), false, sub.to_string_lossy().as_ref()), "{shelled:?}");
-            let shelled = go(&shells, "agent Fred", 1, SET, 60).await;
-            assert_eq!(shelled.exit_code, Some(0), "{shelled:?}");
-            // The channel's next command has both.
-            let shelled = go(&shells, "agent Fred", 1, SHOW, 60).await;
-            assert_eq!(shelled.output.replace("\r\n", "\n"), format!("a b \"c\"\n{}\n", sub.display()));
-            // Another channel of the user, and the same channel of another
-            // user, have neither.
+            let first = go(&shells, &format!("{}; {SET}", cd(&sub)), 60, None, &Environment::new()).await;
+            assert_eq!((first.exit_code, first.timed_out, first.directory.as_str()), (Some(0), false, sub.to_string_lossy().as_ref()), "{first:?}");
+            assert_eq!(first.environment.get("LINK_TEST_KEPT"), Some(&Some("a b \"c\"".to_string())), "{:?}", first.environment);
+            // Fed into the next command, they are where it starts.
+            let next = go(&shells, SHOW, 60, Some(&first.directory), &first.environment).await;
+            assert_eq!(lines(&next.output), format!("a b \"c\"\n{}\n", sub.display()));
+            assert_eq!((next.directory.as_str(), &next.environment), (first.directory.as_str(), &first.environment));
+            // A command carrying neither starts at home, with the link's own.
             let home = std::env::home_dir().expect("a home directory");
-            for (user, channel) in [("agent Fred", 2), ("person Ann", 1)] {
-                let shelled = go(&shells, user, channel, SHOW, 60).await;
-                assert_eq!(shelled.output.replace("\r\n", "\n"), format!("none\n{}\n", home.display()), "{user} {channel}");
-            }
+            let fresh = go(&shells, SHOW, 60, None, &Environment::new()).await;
+            assert_eq!(lines(&fresh.output), format!("none\n{}\n", home.display()));
+            assert_eq!(fresh.environment, Environment::new(), "a command that changes nothing answers no changes");
+            std::fs::remove_dir_all(&folder).expect("removed");
+        }
+
+        #[tokio::test]
+        async fn a_variable_taken_away_is_gone_in_the_next_command() {
+            let (shells, folder) = fresh("removed");
+            let carried = Environment::from([("LINK_TEST_KEPT".to_string(), Some("here".to_string()))]);
+            let shown = go(&shells, SHOW, 60, Some(&folder.to_string_lossy()), &carried).await;
+            assert!(lines(&shown.output).starts_with("here\n"), "{shown:?}");
+            let taken = Environment::from([("LINK_TEST_KEPT".to_string(), None)]);
+            let shown = go(&shells, SHOW, 60, Some(&folder.to_string_lossy()), &taken).await;
+            assert!(lines(&shown.output).starts_with("none\n"), "{shown:?}");
+            // A variable of the link's own, taken away, is answered taken.
+            let taken = Environment::from([("GIT_PAGER".to_string(), None)]);
+            let shown = go(&shells, "echo ok", 60, None, &taken).await;
+            assert_eq!(shown.environment, taken);
             std::fs::remove_dir_all(&folder).expect("removed");
         }
 
@@ -627,52 +615,61 @@ mod tests {
             let command = "Write-Output out; cmd /c 'echo err 1>&2'; Write-Output again; cmd /c exit 3";
             #[cfg(unix)]
             let command = "echo out; echo err >&2; echo again; exit 3";
-            let shelled = go(&shells, "u", 0, command, 60).await;
-            assert_eq!((shelled.exit_code, shelled.output.replace("\r\n", "\n").replace(" \n", "\n")), (Some(3), "out\nerr\nagain\n".to_string()));
+            let shelled = go(&shells, command, 60, None, &Environment::new()).await;
+            assert_eq!((shelled.exit_code, lines(&shelled.output).replace(" \n", "\n")), (Some(3), "out\nerr\nagain\n".to_string()));
             // A command that is not one is an error of the shell's, answered
             // as output.
-            let shelled = go(&shells, "u", 0, "this-command-does-not-exist-anywhere", 60).await;
+            let shelled = go(&shells, "this-command-does-not-exist-anywhere", 60, None, &Environment::new()).await;
             assert!(shelled.exit_code != Some(0) && !shelled.output.is_empty(), "{shelled:?}");
             std::fs::remove_dir_all(&folder).expect("removed");
         }
 
         #[tokio::test]
-        async fn a_command_that_waits_too_long_for_its_channel_is_not_run() {
-            let (shells, _folder) = fresh("lock");
-            let shells = Arc::new(shells);
-            let holding = tokio::spawn({
-                let shells = shells.clone();
-                async move { shells.run("u", 4, SLEEP, 3, 60).await }
-            });
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            match shells.run("u", 4, SHOW, 60, 1).await {
-                Outcome::Error(why) => assert!(why.contains("channel 4") && why.contains("lock_timeout_seconds"), "{why}"),
-                other => panic!("it ran: {other:?}"),
-            }
-            // Another user's channel 4 is free.
-            go(&shells, "v", 4, SHOW, 60).await;
-            let _ = holding.await;
-        }
-
-        #[tokio::test]
-        async fn a_timeout_kills_the_command_and_keeps_what_was_kept() {
+        async fn a_killed_command_answers_what_it_started_with() {
             let (shells, folder) = fresh("timeout");
             let sub = folder.join("sub");
-            go(&shells, "u", 0, &cd(&sub), 60).await;
+            let carried = Environment::from([("LINK_TEST_KEPT".to_string(), Some("before".to_string()))]);
             let began = std::time::Instant::now();
-            let shelled = go(&shells, "u", 0, &format!("{}; {SLEEP}", cd(&folder)), 2).await;
+            let shelled = go(&shells, &format!("{}; {SET}; {SLEEP}", cd(&folder)), 2, Some(&sub.to_string_lossy()), &carried).await;
             assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
             assert_eq!((shelled.exit_code, shelled.timed_out), (None, true), "{shelled:?}");
             assert!(shelled.output.contains("started") && !shelled.output.contains("unreached"), "{shelled:?}");
-            // The killed command's `cd` is not kept.
-            assert_eq!(shelled.directory, sub.to_string_lossy());
+            // Neither its `cd` nor its variable is answered.
+            assert_eq!((shelled.directory.as_str(), &shelled.environment), (sub.to_string_lossy().as_ref(), &carried));
+            std::fs::remove_dir_all(&folder).ok();
+        }
+
+        #[tokio::test]
+        async fn a_gone_directory_is_home_and_said() {
+            let (shells, folder) = fresh("gone");
+            let gone = folder.join("gone");
+            let home = std::env::home_dir().expect("a home directory");
+            let shelled = go(&shells, SHOW, 60, Some(&gone.to_string_lossy()), &Environment::new()).await;
+            assert_eq!(shelled.directory, home.to_string_lossy());
+            assert!(shelled.output.contains("is gone, so the command ran in") && shelled.output.contains(&*gone.to_string_lossy()), "{shelled:?}");
+            std::fs::remove_dir_all(&folder).ok();
+        }
+
+        #[tokio::test]
+        async fn no_output_file_is_left_but_a_cut_ones() {
+            let (shells, folder) = fresh("files");
+            go(&shells, SHOW, 60, None, &Environment::new()).await;
+            #[cfg(windows)]
+            let long = "1..20000 | ForEach-Object { 'line ' + $_ }";
+            #[cfg(unix)]
+            let long = "seq 1 20000 | sed 's/^/line /'";
+            let cut = go(&shells, long, 60, None, &Environment::new()).await;
+            assert!(cut.output.contains("of the middle of the output are cut"), "{}", cut.output.len());
+            let left: Vec<_> = std::fs::read_dir(folder.join(".files")).expect("the files").filter_map(Result::ok).map(|entry| entry.file_name()).collect();
+            assert_eq!(left.len(), 1, "only the cut output is left: {left:?}");
+            assert!(cut.output.contains(&*left[0].to_string_lossy()));
             std::fs::remove_dir_all(&folder).ok();
         }
 
         #[tokio::test]
         async fn an_empty_command_is_refused() {
             let (shells, folder) = fresh("empty");
-            assert!(matches!(shells.run("u", 0, "  \n", 60, 60).await, Outcome::Error(_)));
+            assert!(matches!(shells.run("  \n", 60, None, &Environment::new()).await, Outcome::Error(_)));
             std::fs::remove_dir_all(&folder).ok();
         }
     }
