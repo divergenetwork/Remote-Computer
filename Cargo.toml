@@ -27,3 +27,10 @@ schemars = { version = "1.2.3" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 tokio = { version = "1.54.1", default-features = false, features = ["net", "rt-multi-thread", "sync"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+xcap = { version = "0.9.11" }
+enigo = { version = "0.6.1" }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+base64 = { version = "0.22.1" }
+libc = { version = "0.2.191" }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
