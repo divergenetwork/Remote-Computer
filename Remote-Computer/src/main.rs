@@ -9,9 +9,25 @@
 //! The proxy sends the registration once, the moment the container starts,
 //! so the program listens before anything else.
 
+mod api;
+mod caller;
+mod daemon;
+mod eligible;
+mod failure;
+mod links;
 mod register;
+mod server;
+mod store;
+mod tools;
+mod trust;
 
 use std::io::Write as _;
+use std::sync::Arc;
+
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
+
+use crate::server::{RemoteComputer, State};
 
 /// The image's name, as its MCP server states it: `name` in
 /// `.diverge/DIVERGE.md`.
@@ -42,11 +58,24 @@ fn main() {
     runtime.block_on(serve());
 }
 
-/// The server, for the container's life, on the loopback.
+/// The server, for the container's life, on the loopback: the
+/// registration, the MCP server at `/mcp`, and the API beneath `/api`.
 async fn serve() {
-    let app = axum::Router::new().route("/register", axum::routing::post(register::register));
+    let state = Arc::new(State::default());
+    let server = RemoteComputer::new(state.clone());
+    let mcp = StreamableHttpService::new(move || Ok(server.clone()), sessions(), StreamableHttpServerConfig::default());
+    let app = axum::Router::new().route("/register", axum::routing::post(register::register)).nest_service("/mcp", mcp).merge(api::routes()).with_state(state);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", diverge_sdk::container_proxy::inside::port())).await.expect("the port could not be bound");
     axum::serve(listener, app).await.expect("the server stopped unexpectedly");
+}
+
+/// The MCP sessions: kept for as long as their callers keep them, with no
+/// time limit of their own.
+fn sessions() -> Arc<LocalSessionManager> {
+    let mut sessions = LocalSessionManager::default();
+    sessions.session_config.keep_alive = None;
+    sessions.session_config.init_timeout = None;
+    Arc::new(sessions)
 }
 
 #[cfg(test)]

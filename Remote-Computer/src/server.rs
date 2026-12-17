@@ -1,0 +1,86 @@
+//! The MCP server: Remote-Computer's state, and its tools served.
+
+use std::sync::Arc;
+
+use diverge_sdk::container_proxy::inside::Client;
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+
+use crate::caller;
+use crate::daemon::Daemon;
+use crate::links::Links;
+use crate::store::Store;
+use crate::tools;
+use crate::trust::Trust;
+
+/// What every MCP session and every API request shares.
+#[derive(Default)]
+pub struct State {
+    /// The proxy, from the inside.
+    pub client: Client,
+    /// The template compartment, as its owner.
+    pub store: Store,
+    /// The daemon.
+    pub daemon: Daemon,
+    /// The computers linked now.
+    pub links: Links,
+    /// The admin images found published.
+    pub trust: Trust,
+}
+
+/// The server one MCP session is served by: every session is a clone of
+/// one, so the state is the container's.
+#[derive(Clone)]
+pub struct RemoteComputer {
+    state: Arc<State>,
+}
+
+impl RemoteComputer {
+    /// The server, over the container's state.
+    pub fn new(state: Arc<State>) -> RemoteComputer {
+        RemoteComputer { state }
+    }
+}
+
+/// The instructions an MCP client is handed on connecting.
+const INSTRUCTIONS: &str = "Use real computers that their owners have linked to Remote-Computer: run commands in their shells, and see and work their screens. \
+`list_computers` says which computers you may use, and whether each is online now. \
+`shell` runs one command; its working directory and exported variables carry over to your next command in the same `channel`, and no one else shares your channels. \
+`screenshot` shows the screen. Every `x` and `y` you give is a pixel of the screenshot, so take one before you point at anything, and another after acting to see what happened.";
+
+impl ServerHandler for RemoteComputer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(crate::NAME, env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn list_tools(&self, _request: Option<PaginatedRequestParams>, _context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(tools::all()))
+    }
+
+    /// Every call: the attested caller, then the tool. A tool's own failure
+    /// is its error result, for the caller to read.
+    async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+        if !tools::NAMES.contains(&request.name.as_ref()) {
+            return Err(ErrorData::invalid_params(format!("Remote-Computer has no tool named {}", request.name), None));
+        }
+        let outcome = async {
+            // rmcp moves a request's `_meta` into the context; the params'
+            // own is read only when the context holds none.
+            let attested = |meta: &MetaObject| meta.0.contains_key(diverge_sdk::shared::mcp::KEY);
+            let meta = match request.meta.as_ref() {
+                Some(meta) if !attested(&context.meta.0) && attested(&meta.0) => meta,
+                _ => &context.meta,
+            };
+            let user = caller::user(meta)?;
+            tools::call(&self.state, &user, &request.name, request.arguments.unwrap_or_default()).await
+        }
+        .await;
+        Ok(CallToolResponse::from(match outcome {
+            Ok(result) => result,
+            Err(failure) => CallToolResult::error(vec![ContentBlock::text(failure.to_string())]),
+        }))
+    }
+}

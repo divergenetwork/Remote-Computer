@@ -1,0 +1,303 @@
+//! Remote-Computer's API, beneath `/api`, at the address it is exposed at:
+//! the links' WebSocket, and what the admin tool asks.
+//!
+//! The rules:
+//!
+//! 1. **`GET /api/link`** is a link's WebSocket. It presents its
+//!    computer's key as `Authorization: Bearer <key>`; a key that is no
+//!    computer's is `401`. The link's first message is its hello, within
+//!    [`HELLO_WAIT`]; a hello of another protocol is closed, saying why.
+//! 2. **A link is pinged** every [`PING`], and one heard nothing from for
+//!    [`SILENCE`] is closed.
+//! 3. **`POST /api/admin/...`** is the admin tool's alone: the caller the
+//!    daemon attests must be a tool whose image is a published
+//!    Remote-Computer-Admin ([`trust`](crate::trust)); anything else is
+//!    `403`. Each takes and answers JSON; a failure is `{"error": …}`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::State as Shared;
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use futures_util::{SinkExt as _, StreamExt as _};
+use remote_computer_protocol::{FromLink, VERSION};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::caller::{self, User};
+use crate::failure::{Failure, refused};
+use crate::links;
+use crate::register;
+use crate::server::State;
+use crate::store;
+
+/// How long a link has to say its hello: rule 1.
+const HELLO_WAIT: Duration = Duration::from_secs(30);
+
+/// How often a link is pinged: rule 2.
+const PING: Duration = Duration::from_secs(20);
+
+/// How long a link may say nothing before it is closed: rule 2.
+const SILENCE: Duration = Duration::from_secs(60);
+
+/// The API's routes.
+pub fn routes() -> axum::Router<Arc<State>> {
+    axum::Router::new()
+        .route("/api/link", get(link))
+        .route("/api/admin/computers", post(computers))
+        .route("/api/admin/add", post(add))
+        .route("/api/admin/rename", post(rename))
+        .route("/api/admin/remove", post(remove))
+        .route("/api/admin/allow", post(allow))
+        .route("/api/admin/disallow", post(disallow))
+        .route("/api/admin/users", post(users))
+}
+
+/// A failure, as the API answers it.
+fn failed(failure: Failure) -> Response {
+    let status = match &failure {
+        Failure::Caller(_) => StatusCode::FORBIDDEN,
+        Failure::Refused(_) | Failure::Parameters(_) => StatusCode::BAD_REQUEST,
+        Failure::Offline(_) => StatusCode::CONFLICT,
+        Failure::Unregistered | Failure::Daemon(_) | Failure::Store(_) => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    (status, Json(json!({ "error": failure.to_string() }))).into_response()
+}
+
+/// `GET /api/link`: rule 1.
+async fn link(Shared(state): Shared<Arc<State>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    let key = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer ")).map(str::trim);
+    let Some(key) = key.filter(|key| !key.is_empty()) else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "a link presents its computer's key, as `Authorization: Bearer <key>`" }))).into_response();
+    };
+    let pool = match state.store.pool(&state.client).await {
+        Ok(pool) => pool,
+        Err(failure) => return failed(failure),
+    };
+    match store::by_key(pool, key).await {
+        Ok(Some(computer)) => upgrade.on_upgrade(move |socket| linked(state, computer, socket)),
+        Ok(None) => (StatusCode::UNAUTHORIZED, Json(json!({ "error": "the key is no computer's: it was mistyped, or its computer was removed" }))).into_response(),
+        Err(failure) => failed(failure),
+    }
+}
+
+/// A link's socket, for as long as it is open: its hello, then its answers.
+async fn linked(state: Arc<State>, computer: i64, socket: WebSocket) {
+    let (mut sink, mut stream) = socket.split();
+    let hello = match tokio::time::timeout(HELLO_WAIT, stream.next()).await {
+        Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<FromLink>(&text) {
+            Ok(FromLink::Hello(hello)) => hello,
+            _ => return,
+        },
+        _ => return,
+    };
+    if hello.protocol != VERSION {
+        let reason = format!("this link speaks protocol {}, and Remote-Computer {VERSION}: download the link again", hello.protocol);
+        let _ = sink.send(Message::Close(Some(CloseFrame { code: 4000, reason: reason.into() }))).await;
+        return;
+    }
+    if let Ok(pool) = state.store.pool(&state.client).await {
+        let _ = store::seen(pool, computer, &hello).await;
+    }
+    let (link, mut requests) = state.links.open(computer, hello);
+    let writer = tokio::spawn(async move {
+        let mut ping = tokio::time::interval(PING);
+        ping.tick().await;
+        loop {
+            tokio::select! {
+                request = requests.recv() => match request {
+                    Some(text) => {
+                        if sink.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                _ = ping.tick() => {
+                    if sink.send(Message::Ping(Default::default())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = sink.close().await;
+    });
+    loop {
+        tokio::select! {
+            heard = tokio::time::timeout(SILENCE, stream.next()) => match heard {
+                Ok(Some(Ok(Message::Text(text)))) => {
+                    if let Ok(FromLink::Answer(answer)) = serde_json::from_str::<FromLink>(&text) {
+                        links::answered(&link, answer);
+                    }
+                }
+                Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => break,
+                Ok(Some(Ok(_))) => {}
+            },
+            () = link.closed() => break,
+        }
+    }
+    state.links.ended(computer, &link);
+    writer.abort();
+    if let Ok(pool) = state.store.pool(&state.client).await {
+        let _ = store::seen(pool, computer, &link.hello).await;
+    }
+}
+
+/// Rule 3: the caller is a published Remote-Computer-Admin.
+async fn admitted(state: &State, headers: &HeaderMap) -> Result<(), Failure> {
+    let tool = caller::tool(headers)?;
+    state.trust.admin(&tool.image.digest).await.map_err(|failure| match failure {
+        Failure::Refused(why) => Failure::Caller(why),
+        other => other,
+    })
+}
+
+/// An admin request's answer: `200` with the JSON, or the failure.
+fn answered(outcome: Result<Value, Failure>) -> Response {
+    match outcome {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err(failure) => failed(failure),
+    }
+}
+
+/// `POST /api/admin/computers`: every computer, whether it is linked now,
+/// and who may use it.
+async fn computers(Shared(state): Shared<Arc<State>>, headers: HeaderMap) -> Response {
+    answered(
+        async {
+            admitted(&state, &headers).await?;
+            let pool = state.store.pool(&state.client).await?;
+            let mut listed = Vec::new();
+            for computer in store::computers(pool).await? {
+                let allowed = store::allowed(pool, computer.id).await?;
+                let online = state.links.get(computer.id).is_some();
+                listed.push(json!({ "computer": computer, "online": online, "allowed": allowed }));
+            }
+            Ok(json!({ "computers": listed }))
+        }
+        .await,
+    )
+}
+
+/// A computer, by name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    computer: String,
+}
+
+/// `POST /api/admin/add`: a computer added; its key, this once, and the
+/// address its link is started with.
+async fn add(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Named>) -> Response {
+    answered(
+        async {
+            admitted(&state, &headers).await?;
+            let registered = register::registered().ok_or(Failure::Unregistered)?;
+            let pool = state.store.pool(&state.client).await?;
+            let address = state.daemon.address(&state.client, registered).await?;
+            let (computer, key) = store::add(pool, &body.computer).await?;
+            Ok(json!({ "computer": computer.name, "key": key, "address": address }))
+        }
+        .await,
+    )
+}
+
+/// A computer to rename, and its new name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rename {
+    computer: String,
+    to: String,
+}
+
+/// `POST /api/admin/rename`.
+async fn rename(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Rename>) -> Response {
+    answered(
+        async {
+            admitted(&state, &headers).await?;
+            let pool = state.store.pool(&state.client).await?;
+            store::rename(pool, &body.computer, &body.to).await?;
+            Ok(json!({ "renamed": body.to.trim() }))
+        }
+        .await,
+    )
+}
+
+/// `POST /api/admin/remove`: the computer, and its link closed.
+async fn remove(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Named>) -> Response {
+    answered(
+        async {
+            admitted(&state, &headers).await?;
+            let pool = state.store.pool(&state.client).await?;
+            let id = store::remove(pool, &body.computer).await?;
+            state.links.remove(id);
+            Ok(json!({ "removed": body.computer }))
+        }
+        .await,
+    )
+}
+
+/// A computer, and a user.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Allowing {
+    computer: String,
+    user: User,
+}
+
+/// `POST /api/admin/allow`: only one of Remote-Computer's users may be
+/// allowed, so a mistyped user is caught.
+async fn allow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Allowing>) -> Response {
+    answered(
+        async {
+            admitted(&state, &headers).await?;
+            let registered = register::registered().ok_or(Failure::Unregistered)?;
+            if !state.daemon.users(&state.client, registered).await?.contains(&body.user) {
+                return Err(refused!(
+                    "{} is not one of Remote-Computer's users: give the agent Remote-Computer, or the account a role that lets it connect to Remote-Computer, first",
+                    body.user
+                ));
+            }
+            let pool = state.store.pool(&state.client).await?;
+            store::allow(pool, &body.computer, &body.user).await?;
+            Ok(json!({ "allowed": body.user, "computer": body.computer }))
+        }
+        .await,
+    )
+}
+
+/// `POST /api/admin/disallow`.
+async fn disallow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Allowing>) -> Response {
+    answered(
+        async {
+            admitted(&state, &headers).await?;
+            let pool = state.store.pool(&state.client).await?;
+            store::disallow(pool, &body.computer, &body.user).await?;
+            Ok(json!({ "disallowed": body.user, "computer": body.computer }))
+        }
+        .await,
+    )
+}
+
+/// `POST /api/admin/users`: every user of Remote-Computer, each with the
+/// computers they may use.
+async fn users(Shared(state): Shared<Arc<State>>, headers: HeaderMap) -> Response {
+    answered(
+        async {
+            admitted(&state, &headers).await?;
+            let registered = register::registered().ok_or(Failure::Unregistered)?;
+            let pool = state.store.pool(&state.client).await?;
+            let mut listed = Vec::new();
+            for user in state.daemon.users(&state.client, registered).await? {
+                let computers: Vec<String> = store::computers_of(pool, &user).await?.into_iter().map(|computer| computer.name).collect();
+                listed.push(json!({ "user": user, "computers": computers }));
+            }
+            Ok(json!({ "users": listed }))
+        }
+        .await,
+    )
+}
