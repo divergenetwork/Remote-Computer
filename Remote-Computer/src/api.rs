@@ -260,6 +260,7 @@ async fn remove(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body
             let pool = state.store.pool(&state.client).await?;
             let id = store::remove(pool, &body.computer).await?;
             state.links.remove(id);
+            state.desktops.remove(id);
             Ok(json!({ "removed": body.computer }))
         }
         .await,

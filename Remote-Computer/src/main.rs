@@ -12,6 +12,7 @@
 mod api;
 mod caller;
 mod daemon;
+mod desktop;
 mod eligible;
 mod failure;
 mod links;

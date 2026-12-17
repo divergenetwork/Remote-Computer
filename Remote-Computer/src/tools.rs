@@ -10,7 +10,10 @@
 //! 3. **Coordinates are the screenshot's**: every coordinate is a pixel of
 //!    a screenshot, which is the whole desktop (every monitor) scaled to fit
 //!    the protocol's limits; a zoom does not change them.
-//! 4. **`use_computer` runs its actions in order**, and the first that
+//! 4. **The desktop is one user's at a time** ([`desktop`](crate::desktop)):
+//!    `use_computer` is refused to anyone but the holder of its lock, and
+//!    its clock is stopped while the call is under way.
+//! 5. **`use_computer` runs its actions in order**, and the first that
 //!    fails stops it: the actions after it are said not to have run, in
 //!    Claude's computer toolset's own words ([`NOT_RUN`]).
 
@@ -44,11 +47,18 @@ const TEXT_MAX: usize = 10_000;
 /// The most actions one `use_computer` takes.
 const ACTIONS_MAX: usize = 50;
 
-/// What an action after one that failed answers: rule 4.
+/// What an action after one that failed answers: rule 5.
 pub const NOT_RUN: &str = "Not executed: an earlier computer action in this turn failed.";
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 3] = ["list_computers", "shell", "use_computer"];
+pub const NAMES: [&str; 5] = ["list_computers", "shell", "acquire_use_computer_lock", "release_use_computer_lock", "use_computer"];
+
+/// How long `acquire_use_computer_lock` waits when no timeout is given, in
+/// seconds.
+const ACQUIRE_DEFAULT: u64 = 15 * 60;
+
+/// The longest `acquire_use_computer_lock` waits, in seconds.
+const ACQUIRE_MAX: u64 = 24 * 60 * 60;
 
 /// A page of the computers you may use.
 #[derive(Deserialize, JsonSchema)]
@@ -92,6 +102,26 @@ pub struct Shell {
     pub lock_timeout_seconds: Option<u64>,
 }
 
+/// A computer's desktop to take.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Acquire {
+    /// The computer, by its name.
+    pub computer: String,
+    /// How long to wait, in seconds, while another holds the desktop.
+    /// Absent, 900 (15 minutes). At most 86400 (24 hours); 0 does not wait.
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
+}
+
+/// A computer's desktop to give back.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    /// The computer, by its name.
+    pub computer: String,
+}
+
 /// Actions on a computer's screen, mouse and keyboard.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -110,9 +140,14 @@ pub fn all() -> Vec<Tool> {
     vec![
         tool::<ListComputers>("list_computers", "The computers you may use, by name: each one's name, whether it is online now, its operating system, and the size of its screenshots. A page at a time: `more_before` and `more_after` say whether there are more, which `before` and `after` reach."),
         tool::<Shell>("shell", "Run one command on a computer: bash on Linux and macOS, PowerShell on Windows. Answers what it wrote (stdout and stderr together, its middle cut past 30000 characters), its exit code and the working directory after it. `cd` and exported variables carry over to your next command in the same channel, and your channels are yours alone."),
+        tool::<Acquire>(
+            "acquire_use_computer_lock",
+            "Take a computer's desktop: its screen, mouse and keyboard are one user's at a time, and `use_computer` works only for the one holding its lock. Waits up to `timeout_seconds` while another holds it, then fails, saying who holds it and for how long yet. The lock lasts 10 minutes, and each `use_computer` call starts that again from the top once it ends. Acquiring a lock you hold refreshes it.",
+        ),
+        tool::<Release>("release_use_computer_lock", "Give a computer's desktop back, for the next user waiting for it."),
         tool::<UseComputer>(
             "use_computer",
-            "Work a computer's screen, mouse and keyboard: a list of actions, run in order, as Claude's computer toolset has them. `screenshot` shows the whole desktop, every monitor, as one image; every coordinate is a pixel of it. `zoom` shows a region of it, `[x0, y0, x1, y1]`, at full resolution, to read what is small; coordinates stay the screenshot's. Then `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click`, `left_click_drag`, `mouse_move`, `left_mouse_down`, `left_mouse_up`, `cursor_position`, `scroll`, `type`, `key`, `hold_key` and `wait`. End with a `screenshot` to see what happened. The first action that fails stops the rest.",
+            "Work a computer's screen, mouse and keyboard, holding its desktop's lock (`acquire_use_computer_lock`): a list of actions, run in order, as Claude's computer toolset has them. `screenshot` shows the whole desktop, every monitor, as one image; every coordinate is a pixel of it. `zoom` shows a region of it, `[x0, y0, x1, y1]`, at full resolution, to read what is small; coordinates stay the screenshot's. Then `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click`, `left_click_drag`, `mouse_move`, `left_mouse_down`, `left_mouse_up`, `cursor_position`, `scroll`, `type`, `key`, `hold_key` and `wait`. End with a `screenshot` to see what happened. The first action that fails stops the rest.",
         ),
     ]
 }
@@ -151,6 +186,27 @@ pub async fn call(state: &State, user: &User, name: &str, arguments: JsonObject)
             let lock_timeout_seconds = within("lock_timeout_seconds", shell.lock_timeout_seconds)?;
             (shell.computer, Action::Shell { channel: shell.channel, command: shell.command, timeout_seconds, lock_timeout_seconds })
         }
+        "acquire_use_computer_lock" => {
+            let acquire: Acquire = parameters(arguments)?;
+            let wait = acquire.timeout_seconds.unwrap_or(ACQUIRE_DEFAULT);
+            if wait > ACQUIRE_MAX {
+                return Err(Failure::Parameters(format!("`timeout_seconds` is from 0 to {ACQUIRE_MAX}, and {wait} is not")));
+            }
+            let pool = state.store.pool(&state.client).await?;
+            let id = usable(state, pool, user, &acquire.computer).await?;
+            state.desktops.acquire(id, &acquire.computer, user, std::time::Duration::from_secs(wait)).await?;
+            return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+                "You hold the desktop of {:?}. It lasts 10 minutes, and each `use_computer` starts that again once it ends; `release_use_computer_lock` gives it back.",
+                acquire.computer
+            ))]));
+        }
+        "release_use_computer_lock" => {
+            let release: Release = parameters(arguments)?;
+            let pool = state.store.pool(&state.client).await?;
+            let id = usable(state, pool, user, &release.computer).await?;
+            state.desktops.release(id, &release.computer, user)?;
+            return Ok(CallToolResult::success(vec![ContentBlock::text(format!("You gave the desktop of {:?} back.", release.computer))]));
+        }
         "use_computer" => {
             let using: UseComputer = parameters(arguments)?;
             checked(&using.actions)?;
@@ -163,6 +219,11 @@ pub async fn call(state: &State, user: &User, name: &str, arguments: JsonObject)
     let asked = match &action {
         Action::Computer { steps } => steps.iter().map(|step| serde_json::to_value(step).ok().and_then(|value| value.get("action").and_then(Value::as_str).map(str::to_string)).unwrap_or_default()).collect(),
         Action::Shell { .. } => Vec::new(),
+    };
+    // Rule 4: the lock's clock is stopped until the answer is in.
+    let _using = match &action {
+        Action::Computer { .. } => Some(state.desktops.begin(id, &computer, user)?),
+        Action::Shell { .. } => None,
     };
     let outcome = state.links.ask(id, &computer, user.named(), action).await?;
     Ok(said(&computer, &asked, outcome))
