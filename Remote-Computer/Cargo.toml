@@ -33,7 +33,5 @@ chrono = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
 sha2 = { workspace = true }
-# The registry, asked whether an admin tool's image is published.
-reqwest = { workspace = true }
 futures-util = { workspace = true }
 tokio = { workspace = true, features = ["macros", "time"] }

@@ -12,7 +12,6 @@ use crate::daemon::Daemon;
 use crate::links::Links;
 use crate::store::Store;
 use crate::tools;
-use crate::trust::Trust;
 
 /// What every MCP session and every API request shares.
 #[derive(Default)]
@@ -25,8 +24,6 @@ pub struct State {
     pub daemon: Daemon,
     /// The computers linked now.
     pub links: Links,
-    /// The admin images found published.
-    pub trust: Trust,
 }
 
 /// The server one MCP session is served by: every session is a clone of

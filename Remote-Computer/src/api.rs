@@ -33,6 +33,7 @@ use crate::links;
 use crate::register;
 use crate::server::State;
 use crate::store;
+use crate::trust;
 
 /// How long a link has to say its hello: rule 1.
 const HELLO_WAIT: Duration = Duration::from_secs(30);
@@ -147,10 +148,9 @@ async fn linked(state: Arc<State>, computer: i64, socket: WebSocket) {
 }
 
 /// Rule 3: the caller is the Remote-Computer-Admin trusted.
-async fn admitted(state: &State, headers: &HeaderMap) -> Result<(), Failure> {
+fn admitted(headers: &HeaderMap) -> Result<(), Failure> {
     let tool = caller::tool(headers)?;
-    let pool = state.store.pool(&state.client).await?;
-    state.trust.admin(pool, &tool.image.digest).await.map_err(|failure| match failure {
+    trust::admin(&tool.image.digest).map_err(|failure| match failure {
         Failure::Refused(why) => Failure::Caller(why),
         other => other,
     })
@@ -169,7 +169,7 @@ fn answered(outcome: Result<Value, Failure>) -> Response {
 async fn computers(Shared(state): Shared<Arc<State>>, headers: HeaderMap) -> Response {
     answered(
         async {
-            admitted(&state, &headers).await?;
+            admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
             let mut listed = Vec::new();
             for computer in store::computers(pool).await? {
@@ -195,7 +195,7 @@ struct Named {
 async fn add(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Named>) -> Response {
     answered(
         async {
-            admitted(&state, &headers).await?;
+            admitted(&headers)?;
             let registered = register::registered().ok_or(Failure::Unregistered)?;
             let pool = state.store.pool(&state.client).await?;
             let Some(address) = state.daemon.address(&state.client, registered).await? else {
@@ -222,7 +222,7 @@ struct Rename {
 async fn rename(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Rename>) -> Response {
     answered(
         async {
-            admitted(&state, &headers).await?;
+            admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
             store::rename(pool, &body.computer, &body.to).await?;
             Ok(json!({ "renamed": body.to.trim() }))
@@ -235,7 +235,7 @@ async fn rename(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body
 async fn remove(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Named>) -> Response {
     answered(
         async {
-            admitted(&state, &headers).await?;
+            admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
             let id = store::remove(pool, &body.computer).await?;
             state.links.remove(id);
@@ -258,7 +258,7 @@ struct Allowing {
 async fn allow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Allowing>) -> Response {
     answered(
         async {
-            admitted(&state, &headers).await?;
+            admitted(&headers)?;
             let registered = register::registered().ok_or(Failure::Unregistered)?;
             if !state.daemon.users(&state.client, registered).await?.contains(&body.user) {
                 return Err(refused!(
@@ -278,7 +278,7 @@ async fn allow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body)
 async fn disallow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Allowing>) -> Response {
     answered(
         async {
-            admitted(&state, &headers).await?;
+            admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
             store::disallow(pool, &body.computer, &body.user).await?;
             Ok(json!({ "disallowed": body.user, "computer": body.computer }))
@@ -292,7 +292,7 @@ async fn disallow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(bo
 async fn users(Shared(state): Shared<Arc<State>>, headers: HeaderMap) -> Response {
     answered(
         async {
-            admitted(&state, &headers).await?;
+            admitted(&headers)?;
             let registered = register::registered().ok_or(Failure::Unregistered)?;
             let pool = state.store.pool(&state.client).await?;
             let mut listed = Vec::new();
