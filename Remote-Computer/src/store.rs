@@ -1,5 +1,5 @@
 //! What Remote-Computer keeps, in its template's compartment, schema
-//! `remote_computer`: the computers, and who may use each.
+//! `remote_computer`: the computers, who may use each, and the admin trusted.
 //!
 //! The rules:
 //!
@@ -11,6 +11,8 @@
 //! 3. **Who may use it** is a list of users, each by the name
 //!    [`User::named`] gives, beside the user itself. A computer removed
 //!    takes its list with it.
+//! 4. **The admin trusted** is kept by its version and digest, once looked
+//!    up ([`trust`](crate::trust)).
 
 use chrono::{DateTime, Utc};
 use diverge_sdk::container_proxy::inside::{Client, Scope};
@@ -40,6 +42,10 @@ CREATE TABLE IF NOT EXISTS remote_computer.allowed (
     user_name   TEXT NOT NULL,
     user_value  JSONB NOT NULL,
     PRIMARY KEY (computer_id, user_name)
+);
+CREATE TABLE IF NOT EXISTS remote_computer.trusted (
+    version TEXT PRIMARY KEY,
+    digest  TEXT NOT NULL
 );
 ";
 

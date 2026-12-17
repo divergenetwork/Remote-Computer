@@ -1,63 +1,99 @@
-//! Whether an image is a published Remote-Computer-Admin: the only tool
-//! Remote-Computer takes administration from.
+//! Whether a calling tool is the Remote-Computer-Admin that Remote-Computer
+//! takes administration from.
 //!
 //! The rules:
 //!
-//! 1. **An image is trusted when the registry serves its digest** as a
-//!    manifest of `diverge/remote-computer-admin`. Only that repository's
-//!    publisher puts images there.
-//! 2. **A digest found is kept** for the container's life; one not found is
-//!    asked again next time, since it may be published since.
-//! 3. A digest that is not `sha256:` and 64 hex digits is never asked.
+//! 1. **One admin is trusted: [`ADMIN_VERSION`] of
+//!    `diverge/remote-computer-admin`**, by its digest. Only that
+//!    repository's publisher puts images there.
+//! 2. **The digest is looked up once**, by the version's tag at the
+//!    registry, and kept in the store. From then on the kept digest is the
+//!    only one trusted, and the registry is never asked again, so a tag
+//!    moved later changes nothing.
+//! 3. **Before the version is published**, nothing is kept and every admin
+//!    request is refused, saying so.
 
-use std::collections::HashSet;
-use std::sync::Mutex;
+use sqlx::PgPool;
+use tokio::sync::Mutex;
 
 use crate::failure::{Failure, refused};
 
-/// Where the admin tool's images are published.
-pub const REPOSITORY: &str = "https://registry.diverge.network/v2/diverge/remote-computer-admin/manifests";
+/// The admin's repository at the registry.
+const REPOSITORY: &str = "https://registry.diverge.network/v2/diverge/remote-computer-admin/manifests";
 
-/// What the registry is asked to answer with: any image, one platform's or
-/// several's.
+/// The admin's version trusted: rule 1.
+pub const ADMIN_VERSION: &str = "1.0.0";
+
+/// What the registry is asked to answer with: the image as it was
+/// released, one platform's or several's.
 const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json";
 
-/// The digests found published.
+/// The trusted digest, once known.
 #[derive(Default)]
 pub struct Trust {
-    found: Mutex<HashSet<String>>,
+    digest: Mutex<Option<String>>,
     http: reqwest::Client,
 }
 
-/// Whether `digest` is one the registry may be asked of: rule 3.
-fn well_formed(digest: &str) -> bool {
-    digest.strip_prefix("sha256:").is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
-}
-
 impl Trust {
-    /// `Ok` where `digest` is a published Remote-Computer-Admin (rule 1);
-    /// refused where it is not; a failure where the registry could not
-    /// say.
-    pub async fn admin(&self, digest: &str) -> Result<(), Failure> {
-        let untrusted = || refused!("only a published Remote-Computer-Admin may administer Remote-Computer, and the image {digest} is not one");
-        if !well_formed(digest) {
-            return Err(untrusted());
-        }
-        if self.found.lock().is_ok_and(|found| found.contains(digest)) {
-            return Ok(());
-        }
-        let answer = self.http.head(format!("{REPOSITORY}/{digest}")).header(reqwest::header::ACCEPT, ACCEPT).send().await.map_err(|error| Failure::Daemon(format!("the registry could not be asked: {error}")))?;
-        match answer.status().as_u16() {
-            200 => {
-                if let Ok(mut found) = self.found.lock() {
-                    found.insert(digest.to_string());
-                }
-                Ok(())
-            }
-            401 | 403 | 404 => Err(untrusted()),
-            status => Err(Failure::Daemon(format!("the registry answered {status}"))),
+    /// `Ok` where `digest` is the trusted admin's (rule 1); refused where it
+    /// is not, or where none is trusted yet (rule 3).
+    pub async fn admin(&self, pool: &PgPool, digest: &str) -> Result<(), Failure> {
+        let trusted = self.trusted(pool).await?;
+        if digest == trusted {
+            Ok(())
+        } else {
+            Err(refused!("only Remote-Computer-Admin {ADMIN_VERSION}, as released, may administer Remote-Computer, and the image {digest} is not it"))
         }
     }
+
+    /// The trusted digest: held, else kept in the store, else looked up and
+    /// kept (rule 2).
+    async fn trusted(&self, pool: &PgPool) -> Result<String, Failure> {
+        let mut held = self.digest.lock().await;
+        if let Some(digest) = held.as_ref() {
+            return Ok(digest.clone());
+        }
+        let kept: Option<String> = sqlx::query_scalar("SELECT digest FROM remote_computer.trusted WHERE version = $1").bind(ADMIN_VERSION).fetch_optional(pool).await?;
+        let digest = match kept {
+            Some(digest) => digest,
+            None => {
+                let digest = self.looked_up().await?;
+                // Of two lookups at once, the first kept wins.
+                sqlx::query("INSERT INTO remote_computer.trusted (version, digest) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING").bind(ADMIN_VERSION).bind(&digest).execute(pool).await?;
+                sqlx::query_scalar("SELECT digest FROM remote_computer.trusted WHERE version = $1").bind(ADMIN_VERSION).fetch_one(pool).await?
+            }
+        };
+        *held = Some(digest.clone());
+        Ok(digest)
+    }
+
+    /// The digest the registry's tag of [`ADMIN_VERSION`] names.
+    async fn looked_up(&self) -> Result<String, Failure> {
+        let answer = self
+            .http
+            .head(format!("{REPOSITORY}/{ADMIN_VERSION}"))
+            .header(reqwest::header::ACCEPT, ACCEPT)
+            .send()
+            .await
+            .map_err(|error| Failure::Daemon(format!("the registry could not be asked for Remote-Computer-Admin {ADMIN_VERSION}: {error}")))?;
+        match answer.status().as_u16() {
+            200 => {}
+            401 | 404 => return Err(refused!("Remote-Computer-Admin {ADMIN_VERSION} is not published yet, so nothing may administer Remote-Computer")),
+            status => return Err(Failure::Daemon(format!("the registry answered {status} for Remote-Computer-Admin {ADMIN_VERSION}"))),
+        }
+        let digest = answer.headers().get("docker-content-digest").and_then(|value| value.to_str().ok()).unwrap_or_default();
+        if well_formed(digest) {
+            Ok(digest.to_string())
+        } else {
+            Err(Failure::Daemon(format!("the registry named no digest for Remote-Computer-Admin {ADMIN_VERSION}")))
+        }
+    }
+}
+
+/// Whether `digest` is `sha256:` and 64 lowercase hex digits.
+fn well_formed(digest: &str) -> bool {
+    digest.strip_prefix("sha256:").is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
 }
 
 #[cfg(test)]
@@ -65,16 +101,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_sha256_digest_is_asked() {
+    fn only_a_sha256_digest_is_taken() {
         assert!(well_formed(&format!("sha256:{}", "a1".repeat(32))));
         assert!(!well_formed(&format!("sha256:{}", "A1".repeat(32))));
         assert!(!well_formed("sha256:abc"));
-        assert!(!well_formed(&format!("sha512:{}", "a1".repeat(32))));
-        assert!(!well_formed(&format!("sha256:{}/../x", "a1".repeat(32))));
-    }
-
-    #[tokio::test]
-    async fn a_malformed_digest_is_refused_without_asking() {
-        assert!(matches!(Trust::default().admin("sha256:../../x").await, Err(Failure::Refused(_))));
+        assert!(!well_formed(""));
     }
 }

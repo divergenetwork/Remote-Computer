@@ -2,18 +2,21 @@
 //!
 //! The rules:
 //!
-//! 1. **Remote-Computer is the tool whose image the registry serves** as a
-//!    manifest of `diverge/remote-computer`, among the tools nobody owns in
-//!    particular. Of several, the newest is asked.
-//! 2. **The one found is kept**, and found again when asking it finds it
+//! 1. **Remote-Computer is [`VERSION`] of `diverge/remote-computer`**, by
+//!    its digest: among the tools nobody owns in particular, the one whose
+//!    image it is. Of several, the newest is asked.
+//! 2. **The digest is looked up once**, by the version's tag at the
+//!    registry, and kept in the template compartment, schema
+//!    `remote_computer_admin`. From then on the kept digest is the only one
+//!    trusted, and the registry is never asked again, so a tag moved later
+//!    changes nothing.
+//! 3. **The tool found is kept**, and found again when asking it finds it
 //!    gone.
-//! 3. **Each ask is one `POST`** beneath `/api/admin`, through the daemon,
+//! 4. **Each ask is one `POST`** beneath `/api/admin`, through the daemon,
 //!    with a JSON body; Remote-Computer answers JSON, `{"error": …}` on a
 //!    failure.
 
-use std::collections::HashSet;
-
-use diverge_sdk::container_proxy::inside::Client;
+use diverge_sdk::container_proxy::inside::{self, Client};
 use diverge_sdk::daemon::endpoints::tools;
 use diverge_sdk::daemon::endpoints::tools::api;
 use diverge_sdk::daemon::{key, reference};
@@ -22,10 +25,24 @@ use diverge_sdk::shared::containers::info::Scope;
 use diverge_sdk::wire::client::handle::Handle;
 use futures_util::StreamExt as _;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
+use tokio::sync::{Mutex, OnceCell};
 
-/// Where Remote-Computer's images are published: rule 1.
+/// Remote-Computer's repository at the registry.
 const REPOSITORY: &str = "https://registry.diverge.network/v2/diverge/remote-computer/manifests";
+
+/// Remote-Computer's version trusted: rule 1.
+pub const VERSION: &str = "1.0.0";
+
+/// The table the trusted digest is kept in: rule 2.
+const DDL: &str = "
+CREATE SCHEMA IF NOT EXISTS remote_computer_admin;
+CREATE TABLE IF NOT EXISTS remote_computer_admin.trusted (
+    version TEXT PRIMARY KEY,
+    digest  TEXT NOT NULL
+);
+";
 
 /// What the registry is asked to answer with: any image.
 const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json";
@@ -33,12 +50,14 @@ const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.o
 /// The most an answer may be, in bytes.
 const ANSWER: usize = 4 * 1024 * 1024;
 
-/// The daemon, Remote-Computer once found, and the digests found published.
+/// The daemon, the compartment, the digest trusted, and Remote-Computer
+/// once found.
 #[derive(Default)]
 pub struct Remote {
     handle: Mutex<Option<Handle>>,
+    pool: OnceCell<PgPool>,
+    trusted: Mutex<Option<String>>,
     found: Mutex<Option<String>>,
-    published: Mutex<HashSet<String>>,
     http: reqwest::Client,
 }
 
@@ -67,30 +86,58 @@ impl Remote {
         *self.found.lock().await = None;
     }
 
-    /// Whether the registry serves `digest` as Remote-Computer's: rule 1.
-    async fn published(&self, digest: &str) -> Result<bool, String> {
-        if !well_formed(digest) {
-            return Ok(false);
-        }
-        if self.published.lock().await.contains(digest) {
-            return Ok(true);
-        }
-        let answer = self.http.head(format!("{REPOSITORY}/{digest}")).header(reqwest::header::ACCEPT, ACCEPT).send().await.map_err(|error| format!("the registry could not be asked: {error}"))?;
-        match answer.status().as_u16() {
-            200 => {
-                self.published.lock().await.insert(digest.to_string());
-                Ok(true)
-            }
-            401 | 403 | 404 => Ok(false),
-            status => Err(format!("the registry answered {status}")),
-        }
+    /// The compartment, made, and its table with it, on first use.
+    async fn pool(&self, client: &Client) -> Result<&PgPool, String> {
+        self.pool
+            .get_or_try_init(|| async {
+                let pool = PgPoolOptions::new().max_connections(2).connect(&client.postgres_url(inside::Scope::Template)).await?;
+                sqlx::raw_sql(DDL).execute(&pool).await?;
+                Ok::<_, sqlx::Error>(pool)
+            })
+            .await
+            .map_err(|error| format!("the compartment could not be reached: {error}"))
     }
 
-    /// Remote-Computer's template: rules 1 and 2.
-    async fn find(&self, handle: &Handle) -> Result<String, String> {
+    /// The trusted digest: held, else kept, else looked up and kept (rule 2).
+    async fn trusted(&self, client: &Client) -> Result<String, String> {
+        let mut held = self.trusted.lock().await;
+        if let Some(digest) = held.as_ref() {
+            return Ok(digest.clone());
+        }
+        let pool = self.pool(client).await?;
+        let stored = |error: sqlx::Error| format!("the compartment: {error}");
+        let kept: Option<String> = sqlx::query_scalar("SELECT digest FROM remote_computer_admin.trusted WHERE version = $1").bind(VERSION).fetch_optional(pool).await.map_err(stored)?;
+        let digest = match kept {
+            Some(digest) => digest,
+            None => {
+                let digest = self.looked_up().await?;
+                // Of two lookups at once, the first kept wins.
+                sqlx::query("INSERT INTO remote_computer_admin.trusted (version, digest) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING").bind(VERSION).bind(&digest).execute(pool).await.map_err(stored)?;
+                sqlx::query_scalar("SELECT digest FROM remote_computer_admin.trusted WHERE version = $1").bind(VERSION).fetch_one(pool).await.map_err(stored)?
+            }
+        };
+        *held = Some(digest.clone());
+        Ok(digest)
+    }
+
+    /// The digest the registry's tag of [`VERSION`] names.
+    async fn looked_up(&self) -> Result<String, String> {
+        let answer = self.http.head(format!("{REPOSITORY}/{VERSION}")).header(reqwest::header::ACCEPT, ACCEPT).send().await.map_err(|error| format!("the registry could not be asked for Remote-Computer {VERSION}: {error}"))?;
+        match answer.status().as_u16() {
+            200 => {}
+            401 | 404 => return Err(format!("Remote-Computer {VERSION} is not published yet")),
+            status => return Err(format!("the registry answered {status} for Remote-Computer {VERSION}")),
+        }
+        let digest = answer.headers().get("docker-content-digest").and_then(|value| value.to_str().ok()).unwrap_or_default();
+        if well_formed(digest) { Ok(digest.to_string()) } else { Err(format!("the registry named no digest for Remote-Computer {VERSION}")) }
+    }
+
+    /// Remote-Computer's template: rules 1 and 3.
+    async fn find(&self, client: &Client, handle: &Handle) -> Result<String, String> {
         if let Some(found) = self.found.lock().await.clone() {
             return Ok(found);
         }
+        let trusted = self.trusted(client).await?;
         let request = tools::list::client::request::Frame {
             filter: tools::list::client::request::Filter { owners: vec![reference::Owner::Template], scopes: vec![Scope::Template], ..Default::default() },
             arguments: false,
@@ -115,12 +162,12 @@ impl Remote {
         listed.sort_by_key(|tool| std::cmp::Reverse(tool.created));
         for tool in listed {
             let Some(template) = tool.template.as_ref() else { continue };
-            if matches!(tool.owner, key::Owner::Template) && self.published(&template.image.digest).await? {
+            if matches!(tool.owner, key::Owner::Template) && template.image.digest == trusted {
                 *self.found.lock().await = Some(tool.id.clone());
                 return Ok(tool.id);
             }
         }
-        Err("there is no Remote-Computer running: give Remote-Computer, released at registry.diverge.network/diverge/remote-computer, to an agent first".to_string())
+        Err(format!("there is no Remote-Computer {VERSION} running: give Remote-Computer {VERSION}, as released at registry.diverge.network/diverge/remote-computer, to an agent first"))
     }
 
     /// Ask Remote-Computer `path`, beneath `/api/admin`, with `body`: its
@@ -136,7 +183,7 @@ impl Remote {
     /// One ask; its failure says whether to forget what is held.
     async fn asked(&self, client: &Client, path: &str, body: &Value) -> Result<Value, (bool, String)> {
         let handle = self.handle(client).await.map_err(|error| (true, error))?;
-        let template = self.find(&handle).await.map_err(|error| (true, error))?;
+        let template = self.find(client, &handle).await.map_err(|error| (true, error))?;
         let body = serde_json::to_vec(body).map_err(|error| (false, error.to_string()))?;
         let frame = api::client::request::Frame {
             tool: reference::Tool { template, owner: reference::Owner::Template },

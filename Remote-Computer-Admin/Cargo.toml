@@ -23,7 +23,9 @@ rmcp = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# The registry, asked whether a tool's image is a published Remote-Computer.
+# Remote-Computer's digest trusted, kept in the template compartment once
+# the registry has named it.
+sqlx = { workspace = true }
 reqwest = { workspace = true }
 futures-util = { workspace = true }
 tokio = { workspace = true, features = ["macros"] }

@@ -10,9 +10,8 @@
 //! 2. **A link is pinged** every [`PING`], and one heard nothing from for
 //!    [`SILENCE`] is closed.
 //! 3. **`POST /api/admin/...`** is the admin tool's alone: the caller the
-//!    daemon attests must be a tool whose image is a published
-//!    Remote-Computer-Admin ([`trust`](crate::trust)); anything else is
-//!    `403`. Each takes and answers JSON; a failure is `{"error": …}`.
+//!    daemon attests must be a tool whose image is the Remote-Computer-Admin
+//!    trusted ([`trust`](crate::trust)); anything else is `403`. Each takes and answers JSON; a failure is `{"error": …}`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -147,10 +146,11 @@ async fn linked(state: Arc<State>, computer: i64, socket: WebSocket) {
     }
 }
 
-/// Rule 3: the caller is a published Remote-Computer-Admin.
+/// Rule 3: the caller is the Remote-Computer-Admin trusted.
 async fn admitted(state: &State, headers: &HeaderMap) -> Result<(), Failure> {
     let tool = caller::tool(headers)?;
-    state.trust.admin(&tool.image.digest).await.map_err(|failure| match failure {
+    let pool = state.store.pool(&state.client).await?;
+    state.trust.admin(pool, &tool.image.digest).await.map_err(|failure| match failure {
         Failure::Refused(why) => Failure::Caller(why),
         other => other,
     })
