@@ -169,7 +169,7 @@ fn answered(outcome: Result<Value, Failure>) -> Response {
 
 /// A page of a list, by the key it is in the order of: [`paging`].
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, bound(deserialize = "K: Deserialize<'de>"))]
 struct Paged<K> {
     #[serde(default)]
     count: Option<usize>,
