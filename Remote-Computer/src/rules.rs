@@ -2,12 +2,12 @@
 //!
 //! The rules:
 //!
-//! 1. **A computer has two lists of rules**, one that allows and one that
-//!    disallows. Each rule names who it is for: every agent, every account,
+//! 1. **A computer has two lists of rules**, one that permits and one that
+//!    forbids. Each rule names who it is for: every agent, every account,
 //!    the agents with a tag, the accounts with a tag, one agent, or one
-//!    account. "Every" is for the allow list alone.
-//! 2. **The disallow list is applied first**: a user any of its rules names
-//!    may not use the computer, whatever the allow list says.
+//!    account. "Every" is for the permit list alone.
+//! 2. **The forbid list is applied first**: a user any of its rules names
+//!    may not use the computer, whatever the permit list says.
 //! 3. **Otherwise a user may use the computer** when any rule of its allow
 //!    list names them. With no rule naming them, they may not.
 //! 4. **A tag is the agent's or the account's own**, as the daemon has it
@@ -21,24 +21,24 @@ use crate::caller::User;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum List {
-    Allow,
-    Disallow,
+    Permit,
+    Forbid,
 }
 
 impl List {
     /// The list, as the store has it.
     pub fn as_str(self) -> &'static str {
         match self {
-            List::Allow => "allow",
-            List::Disallow => "disallow",
+            List::Permit => "permit",
+            List::Forbid => "forbid",
         }
     }
 
     /// The list the store names.
     pub fn from_str(name: &str) -> Option<List> {
         match name {
-            "allow" => Some(List::Allow),
-            "disallow" => Some(List::Disallow),
+            "permit" => Some(List::Permit),
+            "forbid" => Some(List::Forbid),
             _ => None,
         }
     }
@@ -107,7 +107,7 @@ pub fn needs_tags(rules: &Rules, user: &User) -> bool {
 /// rules 2 and 3.
 pub fn may(rules: &Rules, user: &User, tags: &[String]) -> bool {
     let named = |list: List| rules.iter().any(|(of, who)| *of == list && who.names(user, tags));
-    !named(List::Disallow) && named(List::Allow)
+    !named(List::Forbid) && named(List::Permit)
 }
 
 #[cfg(test)]
@@ -141,27 +141,27 @@ mod tests {
 
     #[test]
     fn all_agents_but_one() {
-        let rules = vec![(List::Allow, Who::AllAgents), (List::Disallow, Who::Agent { template: "t".into(), index: 1 })];
+        let rules = vec![(List::Permit, Who::AllAgents), (List::Forbid, Who::Agent { template: "t".into(), index: 1 })];
         assert!(may(&rules, &agent(0), &[]));
         assert!(!may(&rules, &agent(1), &[]));
         assert!(!may(&rules, &account("s"), &[]), "all agents is no account");
     }
 
     #[test]
-    fn the_disallow_list_wins() {
-        let rules = vec![(List::Allow, Who::Account { issuer: "i".into(), subject: "s".into() }), (List::Disallow, Who::AllAccounts)];
+    fn the_forbid_list_wins() {
+        let rules = vec![(List::Permit, Who::Account { issuer: "i".into(), subject: "s".into() }), (List::Forbid, Who::AllAccounts)];
         assert!(!may(&rules, &account("s"), &[]));
     }
 
     #[test]
     fn tags_are_the_users_own_kind() {
-        let rules = vec![(List::Allow, Who::AgentsTagged("team".into())), (List::Disallow, Who::AccountsTagged("team".into()))];
+        let rules = vec![(List::Permit, Who::AgentsTagged("team".into())), (List::Forbid, Who::AccountsTagged("team".into()))];
         let team = ["team".to_string()];
         assert!(may(&rules, &agent(0), &team));
         assert!(!may(&rules, &agent(0), &[]));
         assert!(!may(&rules, &account("s"), &team));
         assert!(needs_tags(&rules, &agent(0)) && needs_tags(&rules, &account("s")));
-        assert!(!needs_tags(&vec![(List::Allow, Who::AllAgents)], &agent(0)));
+        assert!(!needs_tags(&vec![(List::Permit, Who::AllAgents)], &agent(0)));
     }
 
     #[test]

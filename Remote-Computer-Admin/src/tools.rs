@@ -25,7 +25,7 @@ const ASSETS: [(&str, &str); 6] = [
 ];
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 8] = ["list_computers", "add_computer", "rename_computer", "remove_computer", "allow", "disallow", "remove_rule", "list_users"];
+pub const NAMES: [&str; 8] = ["list_computers", "add_computer", "rename_computer", "remove_computer", "permit", "forbid", "clear", "list_users"];
 
 /// A computer to add.
 #[derive(Deserialize, JsonSchema)]
@@ -95,10 +95,10 @@ pub struct ListUsers {
     pub before: Option<User>,
 }
 
-/// Who an allow rule is for.
+/// Who a permit rule is for.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Allowed {
+pub enum Permitted {
     /// Every agent that has Remote-Computer: `"all_agents"`.
     AllAgents,
     /// Every account that may connect to Remote-Computer: `"all_accounts"`.
@@ -113,10 +113,10 @@ pub enum Allowed {
     Account { issuer: String, subject: String },
 }
 
-/// Who a disallow rule is for: as an allow rule, but never everyone.
+/// Who a forbid rule is for: as a permit rule, but never everyone.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Disallowed {
+pub enum Forbidden {
     /// The agents with this tag: `{"agents_tagged": "<tag>"}`.
     AgentsTagged(String),
     /// The accounts with this tag: `{"accounts_tagged": "<tag>"}`.
@@ -127,56 +127,56 @@ pub enum Disallowed {
     Account { issuer: String, subject: String },
 }
 
-/// A computer, and who to allow.
+/// A computer, and who to permit.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Allow {
+pub struct Permit {
     /// The computer, by its name.
     pub computer: String,
-    /// Who to allow.
-    pub who: Allowed,
+    /// Who to permit.
+    pub who: Permitted,
 }
 
-/// A computer, and who to disallow.
+/// A computer, and who to forbid.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Disallow {
+pub struct Forbid {
     /// The computer, by its name.
     pub computer: String,
-    /// Who to disallow.
-    pub who: Disallowed,
+    /// Who to forbid.
+    pub who: Forbidden,
 }
 
 /// Which of a computer's lists.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum List {
-    Allow,
-    Disallow,
+    Permit,
+    Forbid,
 }
 
 /// A rule to take out of a computer's list.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RemoveRule {
+pub struct Clear {
     /// The computer, by its name.
     pub computer: String,
-    /// The list the rule is in: `allow` or `disallow`.
+    /// The list the rule is in: `permit` or `forbid`.
     pub list: List,
     /// The rule, as `list_computers` shows it.
-    pub who: Allowed,
+    pub who: Permitted,
 }
 
 /// Every tool, as `tools/list` states them.
 pub fn all() -> Vec<Tool> {
     vec![
-        tool::<ListComputers>("list_computers", "The computers, by name, a page at a time (`more_before` and `more_after` say whether there are more, which `before` and `after` reach): whether it is linked now, what its link last said of it, and its allow and disallow lists. A user may use a computer when no rule of its disallow list names them and a rule of its allow list does."),
+        tool::<ListComputers>("list_computers", "The computers, by name, a page at a time (`more_before` and `more_after` say whether there are more, which `before` and `after` reach): whether it is linked now, what its link last said of it, and its permit and forbid lists. A user may use a computer when no rule of its forbid list names them and a rule of its permit list does."),
         tool::<Add>("add_computer", "Add a computer. Answers its key, shown this once, and how to download and start its link on the computer."),
         tool::<Rename>("rename_computer", "Rename a computer. Its users call it by the new name."),
         tool::<Named>("remove_computer", "Remove a computer: its link is closed, its key no longer works, and no one may use it."),
-        tool::<Allow>("allow", "Put a rule in a computer's allow list, and take it out of its disallow list: let every agent, every account, the agents or the accounts with a tag, or one agent or account use the computer, its shell and its screen, freely, while its link runs."),
-        tool::<Disallow>("disallow", "Put a rule in a computer's disallow list, and take it out of its allow list: the agents or the accounts with a tag, or one agent or account, may not use the computer, whatever its allow list says."),
-        tool::<RemoveRule>("remove_rule", "Take a rule out of a computer's allow list or disallow list."),
+        tool::<Permit>("permit", "Put a rule in a computer's permit list, and take it out of its forbid list: let every agent, every account, the agents or the accounts with a tag, or one agent or account use the computer, its shell and its screen, freely, while its link runs."),
+        tool::<Forbid>("forbid", "Put a rule in a computer's forbid list, and take it out of its permit list: the agents or the accounts with a tag, or one agent or account, may not use the computer, whatever its permit list says."),
+        tool::<Clear>("clear", "Take a rule out of a computer's permit list or forbid list."),
         tool::<ListUsers>("list_users", "The users of Remote-Computer (the agents that have it, and the accounts that may connect to it), each with their tags and the computers they may use. A page at a time: `more_before` and `more_after` say whether there are more, which `before` and `after` reach."),
     ]
 }
@@ -210,17 +210,17 @@ pub async fn call(state: &State, name: &str, arguments: JsonObject) -> Result<Ca
             ask("rename", json!({ "computer": rename.computer, "to": rename.to })).await?
         }
         "remove_computer" => ask("remove", json!({ "computer": parameters::<Named>(arguments)?.computer })).await?,
-        "allow" => {
-            let allow: Allow = parameters(arguments)?;
-            ask("allow", json!({ "computer": allow.computer, "who": allow.who })).await?
+        "permit" => {
+            let permit: Permit = parameters(arguments)?;
+            ask("permit", json!({ "computer": permit.computer, "who": permit.who })).await?
         }
-        "disallow" => {
-            let disallow: Disallow = parameters(arguments)?;
-            ask("disallow", json!({ "computer": disallow.computer, "who": disallow.who })).await?
+        "forbid" => {
+            let forbid: Forbid = parameters(arguments)?;
+            ask("forbid", json!({ "computer": forbid.computer, "who": forbid.who })).await?
         }
-        "remove_rule" => {
-            let removed: RemoveRule = parameters(arguments)?;
-            ask("remove_rule", json!({ "computer": removed.computer, "list": removed.list, "who": removed.who })).await?
+        "clear" => {
+            let cleared: Clear = parameters(arguments)?;
+            ask("clear", json!({ "computer": cleared.computer, "list": cleared.list, "who": cleared.who })).await?
         }
         "list_users" => {
             let listed: ListUsers = parameters(arguments)?;
@@ -243,7 +243,7 @@ fn instructions(added: &Value) -> String {
          Then start it, and keep it running for as long as the computer is to be used:\n\n\
          remote-computer-link --url {address} --key {key}\n\n\
          (`.\\remote-computer-link.exe` on Windows.) It prints everything its users do. Closing it ends their access. \
-         Then say who may use it with `allow`.",
+         Then say who may use it with `permit`.",
         downloads.join("\n")
     )
 }
@@ -261,16 +261,16 @@ mod tests {
     #[test]
     fn a_rule_is_written_as_remote_computer_reads_it() {
         for written in [json!("all_agents"), json!("all_accounts"), json!({"agents_tagged": "team"}), json!({"accounts_tagged": "ops"}), json!({"agent": {"template": "t", "index": 2}}), json!({"account": {"issuer": "i", "subject": "s"}})] {
-            let who: Allowed = serde_json::from_value(written.clone()).expect("a rule");
+            let who: Permitted = serde_json::from_value(written.clone()).expect("a rule");
             assert_eq!(serde_json::to_value(&who).expect("written"), written);
         }
     }
 
     #[test]
-    fn disallow_never_takes_everyone() {
-        assert!(serde_json::from_value::<Disallowed>(json!("all_agents")).is_err());
-        assert!(serde_json::from_value::<Disallowed>(json!("all_accounts")).is_err());
-        assert!(serde_json::from_value::<Disallowed>(json!({"agents_tagged": "team"})).is_ok());
+    fn forbid_never_takes_everyone() {
+        assert!(serde_json::from_value::<Forbidden>(json!("all_agents")).is_err());
+        assert!(serde_json::from_value::<Forbidden>(json!("all_accounts")).is_err());
+        assert!(serde_json::from_value::<Forbidden>(json!({"agents_tagged": "team"})).is_ok());
     }
 
     #[test]

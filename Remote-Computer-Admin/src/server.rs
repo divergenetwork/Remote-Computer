@@ -34,7 +34,7 @@ impl Admin {
 
 /// The instructions an MCP client is handed on connecting.
 const INSTRUCTIONS: &str = "Administer Remote-Computer: add the computers its users work on, and say who may use each. \
-`add_computer` answers a computer's key and how to start its link there. `list_users` names the users that `allow` and `disallow` take.";
+`add_computer` answers a computer's key and how to start its link there. `list_users` names the users that `permit` and `forbid` take.";
 
 impl ServerHandler for Admin {
     fn get_info(&self) -> ServerConfig {

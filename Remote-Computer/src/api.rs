@@ -54,9 +54,9 @@ pub fn routes() -> axum::Router<Arc<State>> {
         .route("/api/admin/add", post(add))
         .route("/api/admin/rename", post(rename))
         .route("/api/admin/remove", post(remove))
-        .route("/api/admin/allow", post(allow))
-        .route("/api/admin/disallow", post(disallow))
-        .route("/api/admin/remove_rule", post(remove_rule))
+        .route("/api/admin/permit", post(permit))
+        .route("/api/admin/forbid", post(forbid))
+        .route("/api/admin/clear", post(clear))
         .route("/api/admin/users", post(users))
 }
 
@@ -196,7 +196,7 @@ async fn computers(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(a
                 let rules = rules.remove(&computer.id).unwrap_or_default();
                 let list = |of: List| rules.iter().filter(|(list, _)| *list == of).map(|(_, who)| who.clone()).collect::<Vec<Who>>();
                 let online = state.links.get(computer.id).is_some();
-                listed.push(json!({ "computer": computer, "online": online, "allow": list(List::Allow), "disallow": list(List::Disallow) }));
+                listed.push(json!({ "computer": computer, "online": online, "permit": list(List::Permit), "forbid": list(List::Forbid) }));
             }
             Ok(json!({ "computers": listed, "more_before": page.more_before, "more_after": page.more_after }))
         }
@@ -294,10 +294,10 @@ struct Ruled {
     who: Who,
 }
 
-/// `POST /api/admin/allow`: the rule put in the allow list, and out of the
-/// disallow list. A rule for one agent or account is taken only for one of
+/// `POST /api/admin/permit`: the rule put in the permit list, and out of the
+/// forbid list. A rule for one agent or account is taken only for one of
 /// Remote-Computer's users, so a mistyped one is caught.
-async fn allow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Ruled>) -> Response {
+async fn permit(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Ruled>) -> Response {
     answered(
         async {
             admitted(&headers)?;
@@ -310,24 +310,24 @@ async fn allow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body)
                 ));
             }
             let pool = state.store.pool(&state.client).await?;
-            store::add_rule(pool, &body.computer, List::Allow, &body.who).await?;
+            store::add_rule(pool, &body.computer, List::Permit, &body.who).await?;
             unseated(&state, &body.computer).await?;
-            Ok(json!({ "allowed": body.who, "computer": body.computer }))
+            Ok(json!({ "permitted": body.who, "computer": body.computer }))
         }
         .await,
     )
 }
 
-/// `POST /api/admin/disallow`: the rule put in the disallow list, and out
-/// of the allow list.
-async fn disallow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Ruled>) -> Response {
+/// `POST /api/admin/forbid`: the rule put in the forbid list, and out
+/// of the permit list.
+async fn forbid(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Ruled>) -> Response {
     answered(
         async {
             admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
-            store::add_rule(pool, &body.computer, List::Disallow, &body.who).await?;
+            store::add_rule(pool, &body.computer, List::Forbid, &body.who).await?;
             unseated(&state, &body.computer).await?;
-            Ok(json!({ "disallowed": body.who, "computer": body.computer }))
+            Ok(json!({ "forbidden": body.who, "computer": body.computer }))
         }
         .await,
     )
@@ -342,15 +342,15 @@ struct Listed {
     who: Who,
 }
 
-/// `POST /api/admin/remove_rule`: the rule taken out of its list.
-async fn remove_rule(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Listed>) -> Response {
+/// `POST /api/admin/clear`: the rule taken out of its list.
+async fn clear(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Listed>) -> Response {
     answered(
         async {
             admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
-            store::remove_rule(pool, &body.computer, body.list, &body.who).await?;
+            store::clear_rule(pool, &body.computer, body.list, &body.who).await?;
             unseated(&state, &body.computer).await?;
-            Ok(json!({ "removed": body.who, "list": body.list, "computer": body.computer }))
+            Ok(json!({ "cleared": body.who, "list": body.list, "computer": body.computer }))
         }
         .await,
     )

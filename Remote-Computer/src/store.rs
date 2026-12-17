@@ -9,7 +9,7 @@
 //! 2. **What its link last said of it** (its hello) and when it was last
 //!    seen are kept beside it.
 //! 3. **Who may use it** is its rules ([`rules`](crate::rules)): each a
-//!    list, allow or disallow, and who it is for, kept by its
+//!    list, permit or forbid, and who it is for, kept by its
 //!    [`Who::key`]. A rule is in one list at most, once: put in one list,
 //!    it is taken out of the other. A computer removed takes its
 //!    rules with it.
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS remote_computer.computers (
 );
 CREATE TABLE IF NOT EXISTS remote_computer.rules (
     computer_id BIGINT NOT NULL REFERENCES remote_computer.computers (id) ON DELETE CASCADE,
-    list        TEXT NOT NULL CHECK (list IN ('allow', 'disallow')),
+    list        TEXT NOT NULL CHECK (list IN ('permit', 'forbid')),
     who_key     TEXT NOT NULL,
     who         JSONB NOT NULL,
     PRIMARY KEY (computer_id, list, who_key)
@@ -200,8 +200,8 @@ pub async fn remove(pool: &PgPool, name: &str) -> Result<i64, Failure> {
 /// the other list where it is there: rule 3. A rule already in the list
 /// stays as it is.
 pub async fn add_rule(pool: &PgPool, name: &str, list: List, who: &Who) -> Result<(), Failure> {
-    if list == List::Disallow && matches!(who, Who::AllAgents | Who::AllAccounts) {
-        return Err(refused!("the disallow list takes tags, agents and accounts: to let no agent or no account use {name:?}, leave them out of its allow list"));
+    if list == List::Forbid && matches!(who, Who::AllAgents | Who::AllAccounts) {
+        return Err(refused!("forbid takes tags, agents and accounts: to let no agent or no account use {name:?}, leave them out of its permit list"));
     }
     let id = named(pool, name).await?;
     let mut transaction = pool.begin().await?;
@@ -219,7 +219,7 @@ pub async fn add_rule(pool: &PgPool, name: &str, list: List, who: &Who) -> Resul
 
 /// A rule taken out of a list of the computer named `name`; refused where
 /// it is not in it.
-pub async fn remove_rule(pool: &PgPool, name: &str, list: List, who: &Who) -> Result<(), Failure> {
+pub async fn clear_rule(pool: &PgPool, name: &str, list: List, who: &Who) -> Result<(), Failure> {
     let id = named(pool, name).await?;
     let removed = sqlx::query("DELETE FROM remote_computer.rules WHERE computer_id = $1 AND list = $2 AND who_key = $3").bind(id).bind(list.as_str()).bind(who.key()).execute(pool).await?;
     if removed.rows_affected() == 0 {
