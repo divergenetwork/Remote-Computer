@@ -267,6 +267,25 @@ async fn remove(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body
     )
 }
 
+/// The rules of the computer named `name` changed: the holder of its
+/// desktop, if its rules no longer allow them, loses it at once (rule 5 of
+/// [`desktop`](crate::desktop)).
+async fn unseated(state: &State, name: &str) -> Result<(), Failure> {
+    let pool = state.store.pool(&state.client).await?;
+    let Some(computer) = store::named_computer(pool, name).await? else {
+        return Ok(());
+    };
+    let Some(holder) = state.desktops.holder(computer.id) else {
+        return Ok(());
+    };
+    let rules = store::rules_of(pool, computer.id).await?;
+    let tags = if rules::needs_tags(&rules, &holder) { state.daemon.tags(&state.client, &holder).await? } else { Vec::new() };
+    if !rules::may(&rules, &holder, &tags) {
+        state.desktops.evict(computer.id, &holder);
+    }
+    Ok(())
+}
+
 /// A computer, and a rule.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -292,6 +311,7 @@ async fn allow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body)
             }
             let pool = state.store.pool(&state.client).await?;
             store::add_rule(pool, &body.computer, List::Allow, &body.who).await?;
+            unseated(&state, &body.computer).await?;
             Ok(json!({ "allowed": body.who, "computer": body.computer }))
         }
         .await,
@@ -306,6 +326,7 @@ async fn disallow(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(bo
             admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
             store::add_rule(pool, &body.computer, List::Disallow, &body.who).await?;
+            unseated(&state, &body.computer).await?;
             Ok(json!({ "disallowed": body.who, "computer": body.computer }))
         }
         .await,
@@ -328,6 +349,7 @@ async fn remove_rule(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json
             admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
             store::remove_rule(pool, &body.computer, body.list, &body.who).await?;
+            unseated(&state, &body.computer).await?;
             Ok(json!({ "removed": body.who, "list": body.list, "computer": body.computer }))
         }
         .await,

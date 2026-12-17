@@ -12,7 +12,10 @@
 //! 3. **A lock that lasts out is let go**, and the next waiter has it.
 //! 4. **Only the holder works the desktop or releases the lock.** Anyone
 //!    else is refused, told who holds it and for how much longer.
-//! 5. Locks are kept for the tool's life, in memory; a computer removed
+//! 5. **A holder its computer's rules no longer allow loses the lock** at
+//!    once, the moment the rules change ([`Desktops::holder`] and
+//!    [`Desktops::evict`]).
+//! 6. Locks are kept for the tool's life, in memory; a computer removed
 //!    takes its lock with it.
 
 use std::collections::HashMap;
@@ -151,7 +154,21 @@ impl Desktops {
         self.lock(computer).held.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|held| held.user == *user)
     }
 
-    /// The computer removed: its lock with it (rule 5).
+    /// Who holds the desktop of `computer`, if anyone.
+    pub fn holder(&self, computer: i64) -> Option<User> {
+        self.lock(computer).held.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|held| held.user.clone())
+    }
+
+    /// `user` loses the desktop of `computer`, if they hold it: rule 5.
+    pub fn evict(&self, computer: i64, user: &User) {
+        let lock = self.lock(computer);
+        let mut held = lock.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.as_ref().is_some_and(|held| held.user == *user) {
+            *held = None;
+        }
+    }
+
+    /// The computer removed: its lock with it (rule 6).
     pub fn remove(&self, computer: i64) {
         let removed = self.locks.lock().unwrap_or_else(PoisonError::into_inner).remove(&computer);
         if let Some(removed) = removed {
@@ -261,6 +278,22 @@ mod tests {
         assert!(!desktops.holds(1, &agent(0)), "lasted out");
         assert!(desktops.begin(1, "desk", &agent(0)).is_err());
         desktops.acquire(1, "desk", &agent(1), Duration::from_secs(1)).await.expect("free");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_evicted_holder_loses_it_and_the_next_waiter_has_it() {
+        let desktops = Arc::new(Desktops::default());
+        desktops.acquire(1, "desk", &agent(0), Duration::ZERO).await.expect("acquired");
+        let waiting = tokio::spawn({
+            let desktops = desktops.clone();
+            async move { desktops.acquire(1, "desk", &agent(1), Duration::from_secs(60)).await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        desktops.evict(1, &agent(2));
+        assert_eq!(desktops.holder(1), Some(agent(0)), "another is not the holder");
+        desktops.evict(1, &agent(0));
+        waiting.await.expect("joined").expect("acquired");
+        assert_eq!(desktops.holder(1), Some(agent(1)));
     }
 
     #[tokio::test(start_paused = true)]
