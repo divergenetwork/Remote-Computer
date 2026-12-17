@@ -10,5 +10,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# The button and the direction are parameters of the tool's MCP tools too.
+schemars = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
 serde_json = { workspace = true }
