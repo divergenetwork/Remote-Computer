@@ -1,0 +1,161 @@
+# Releases the link, the program run on a computer, by hand: Actions, this
+# workflow, Run workflow.
+#
+# WHAT IT PUBLISHES
+#
+#   A GitHub release of this repository, tagged `link-v<version>`, where
+#   `<version>` is the `version` of `Remote-Computer-Link/Cargo.toml`. It
+#   holds six archives, each with its `.sha256`:
+#
+#     remote-computer-link-windows-x86_64.zip
+#     remote-computer-link-windows-aarch64.zip
+#     remote-computer-link-macos-x86_64.tar.gz
+#     remote-computer-link-macos-aarch64.tar.gz
+#     remote-computer-link-linux-x86_64.tar.gz
+#     remote-computer-link-linux-aarch64.tar.gz
+#
+#   Each archive holds the one program, `remote-computer-link` (with
+#   `.exe` on Windows), and nothing else.
+#
+#   The names are the ones Remote-Computer-Admin hands out: `ASSETS` in
+#   `Remote-Computer-Admin/src/tools.rs`. The admin tool names the link's
+#   release by its version, never `latest`, so each release of the admin
+#   tool keeps pointing at the link it was made with. A release of the
+#   link is never replaced: a new link is a new version.
+#
+# FINISHING A RELEASE
+#
+#   A run whose tag is released already stops, unless `force` is given.
+#   With `force`, each archive the release holds already, with its
+#   checksum, is left as it is, and only what is missing is built.
+#
+# RUNNERS
+#
+#   Each platform builds on a machine of its own architecture, with no
+#   cross-compiling, on the runner images Diverge's own release uses:
+#   Ubuntu 24.04, macOS 26, Windows Server 2025, and Windows 11 on ARM.
+#   A Linux link runs on Ubuntu 24.04's glibc (2.39) or newer, and needs
+#   PipeWire and D-Bus, which every desktop has.
+
+name: release link
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Finish a release made already: build only the archives it lacks'
+        type: boolean
+        default: false
+
+# One release of the link at a time, and none cut short.
+concurrency:
+  group: release-link
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # create the release, upload the archives
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read the link's version
+        id: read
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Remote-Computer-Link/Cargo.toml | head -n 1)"
+          [ -n "$version" ] || { echo "::error::Remote-Computer-Link/Cargo.toml states no version"; exit 1; }
+          tag="link-v$version"
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            if [ "$FORCE" != true ]; then
+              echo "::error::$tag is released already. A new link is a new version: raise it in Remote-Computer-Link/Cargo.toml. To finish $tag, run again with force."
+              exit 1
+            fi
+          else
+            gh release create "$tag" --repo "$REPO" --target "$GITHUB_SHA" \
+              --title "Remote-Computer link $version" \
+              --notes "The program run on a computer to link it to Remote-Computer. Download the archive for the computer's system, unpack it, and start it as Remote-Computer-Admin's \`add_computer\` says."
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: archive (${{ matrix.os }}-${{ matrix.arch }})
+    needs: version
+    runs-on: ${{ matrix.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux,   arch: x86_64,  runs-on: ubuntu-24.04 }
+          - { os: linux,   arch: aarch64, runs-on: ubuntu-24.04-arm }
+          - { os: macos,   arch: x86_64,  runs-on: macos-26-intel }
+          - { os: macos,   arch: aarch64, runs-on: macos-26 }
+          - { os: windows, arch: x86_64,  runs-on: windows-2025 }
+          - { os: windows, arch: aarch64, runs-on: windows-11-arm }
+    steps:
+      - name: Already in the release?
+        id: have
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ext=tar.gz; [ "${{ matrix.os }}" = windows ] && ext=zip
+          file="remote-computer-link-${{ matrix.os }}-${{ matrix.arch }}.$ext"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          names="$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')"
+          if grep -qxF "$file" <<<"$names" && grep -qxF "$file.sha256" <<<"$names"; then
+            echo "$file is in $TAG already: skipped"
+            echo "have=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.have.outputs.have != 'true'
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.have.outputs.have != 'true'
+      - name: Linux's system libraries
+        if: steps.have.outputs.have != 'true' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libwayland-dev libgbm-dev libegl-dev
+      - name: Build
+        if: steps.have.outputs.have != 'true'
+        shell: bash
+        run: cargo build --release --locked -p remote-computer-link
+      - name: Pack
+        if: steps.have.outputs.have != 'true'
+        shell: bash
+        env:
+          FILE: ${{ steps.have.outputs.file }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          if [ "${{ matrix.os }}" = windows ]; then
+            pwsh -NoProfile -Command "Compress-Archive -Path target/release/remote-computer-link.exe -DestinationPath 'dist/$FILE'"
+          else
+            tar -czf "dist/$FILE" -C target/release remote-computer-link
+          fi
+          cd dist
+          if command -v sha256sum >/dev/null; then sum="$(sha256sum "$FILE")"; else sum="$(shasum -a 256 "$FILE")"; fi
+          echo "${sum%% *}  $FILE" > "$FILE.sha256"
+          cat "$FILE.sha256"
+      - name: Upload to the release
+        if: steps.have.outputs.have != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$REPO"
