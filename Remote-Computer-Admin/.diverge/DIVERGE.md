@@ -52,8 +52,8 @@ agent has it, with `diverge run tools connect call-tool`.
 
 An agent that has it gains these tools:
 
-- `add_computer`: adds a computer by a name you choose. It answers the computer's key, shown this once,
-  the download of the link for each system, and the command that starts it.
+- `add_computer`: adds a computer by a name you choose. It answers the download of the link for each
+  system, the command that starts it with the computer's key, and how to set it up as a service.
 - `list_computers`: every computer, whether its link is connected, its system, who is using its screen,
   and who may use it.
 - `rename_computer` and `remove_computer`. Removing one closes its link, and its key stops working.
@@ -75,7 +75,10 @@ download for its system, then
 remote-computer-link --url <address> --key <key>
 ```
 
-and keep it running. Remote-Computer's page says what each system asks of you the first time.
+and keep it running, best as a service:
+[setting up the link](https://github.com/divergenetwork/Remote-Computer#setting-up-the-link). Until it
+connects, and whenever it is not connected, Remote-Computer asks whoever its `requests` reach to start it,
+with the same instructions and a link to the log of whoever added the computer.
 
 ## What it is allowed to do
 
@@ -92,8 +95,8 @@ Remote-Computer's.
 
 - **"there is no Remote-Computer 1.0.0 running"**: give Remote-Computer of the same version to an agent,
   then try again.
-- **The key from `add_computer` is lost**: remove the computer and add it again. The key is never shown
-  twice.
+- **The key from `add_computer` is lost**: Remote-Computer's request for the computer's link holds it,
+  for whoever its `requests` reach. Otherwise remove the computer and add it again.
 
 ## Source
 

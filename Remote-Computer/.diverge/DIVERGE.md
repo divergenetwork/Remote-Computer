@@ -331,13 +331,14 @@ version of both.
    # {"name":"1.0.0","digest":"sha256:…",…}
    ```
 
-2. Make its template, exposing its API on your provider. It takes no arguments.
+2. Make its template, exposing its API on your provider, and naming who is asked to start a computer's
+   link while it is not running (below):
 
    ```bash
    diverge run tools templates create '{
      "image": {"digest": "<digest>", "references": [{"registry": "registry.diverge.network", "name": "diverge/remote-computer"}]},
      "extra_memory": 0, "extra_disk": 0,
-     "arguments": {},
+     "arguments": {"requests": [{"accounts": {"identities": [{"issuer": "<your issuer>", "subject": "<your subject>"}]}}]},
      "expose": [{"door": "api", "provider": {"issuer": "<provider issuer>", "subject": "<provider subject>"}}]
    }'
    # {"created":"<template id>"}
@@ -351,39 +352,42 @@ version of both.
 
 Every agent that has it shares one Remote-Computer, with the same computers.
 
+**`requests`** says who is asked to start a computer's link: a list, each member an object of one kind,
+`accounts`, `agents` or `tools`, and how far into it, as `"any"`, a list, or tags. `{"accounts": "any"}`
+asks every account; `{"agents": "attached"}` asks the agents that have Remote-Computer. An empty list,
+`[]`, asks nobody.
+
+**The request holds the computer's key.** Whoever receives it can link a computer of their own in that
+computer's place, and so see the commands and the screen actions its users send. Reach only the people
+who set the computers up.
+
 **Accounts** use it too. An account whose roles grant `connect` over tools reaching Remote-Computer
 (for example `{"tools":{"actions":["connect"],"within":"any"}}`) can call its tools with
 `diverge run tools connect call-tool`. Administrators always can.
 
 ## Linking a computer
 
-Remote-Computer-Admin's `add_computer` answers everything for this: the computer's key, shown once,
-and the download for each system. On the computer:
+Remote-Computer-Admin's `add_computer` answers what a computer needs: the link to download for its
+system, and the command that starts it with the computer's address and key. On the computer, download
+the link, unpack it, and start it:
 
-1. Download the link for its system and unpack it.
-2. Start it, and keep it running for as long as the computer is to be used:
+```bash
+remote-computer-link --url <address> --key <key>
+```
 
-   ```bash
-   remote-computer-link --url <address> --key <key>
-   ```
-
-   On Windows, `.
-emote-computer-link.exe`. The variables `REMOTE_COMPUTER_URL` and
-   `REMOTE_COMPUTER_KEY` work in place of the flags.
+Set it up to start by itself with the computer, as a task on Windows, a LaunchAgent on macOS, or a
+systemd or OpenRC service on Linux:
+[setting up the link](https://github.com/divergenetwork/Remote-Computer#setting-up-the-link). The same
+page says what macOS and Wayland ask of you the first time the screen is used.
 
 The link prints everything its users do, as they do it. It does what it is asked without asking you:
-closing it ends their access.
+stopping it ends their access.
 
-- **Windows**: nothing more.
-- **macOS**: the system asks to allow Screen Recording and Accessibility for the terminal the link runs
-  in. Allow both, or the screen does not work. A link downloaded through a browser may be blocked until
-  you allow it in System Settings, Privacy & Security.
-- **Linux on X11**: nothing more.
-- **Linux on Wayland**, GNOME or KDE: the first time the screen is used, the desktop asks on the
-  computer's own screen to allow remote control and screen sharing. The link prints that it is waiting,
-  and waits five minutes. Approve it once; it is remembered.
-- **Other Wayland desktops**: only the shell works. The link says so as it starts.
-- **Linux** needs glibc 2.39 or newer (Ubuntu 24.04 and later), with PipeWire and D-Bus.
+**While a computer's link is not connected**, for more than a minute, whoever `requests` reaches gets a
+request for it. It says when the link was last connected, or that it never was, and holds the downloads,
+the command with the key, the setup page, and a link to the log of whoever added the computer, to ask
+them to remove it if it is no longer used. It needs no answer, and is withdrawn as soon as the link
+connects.
 
 ## Using it
 
@@ -409,6 +413,7 @@ Nobody may use a new computer until Remote-Computer-Admin allows them.
 - **Read its own record**: the agents that have it, and the address its API is published at.
 - **List the roles and the accounts**, to know which accounts may use it.
 - **Read the agents that have it**, for their tags, which its rules can name.
+- **Make requests of whom `requests` reaches**, and of no one else: the request above.
 - **Take orders from one Remote-Computer-Admin only**: the release it was made with. Any other tool
   calling its API is refused.
 
@@ -417,9 +422,10 @@ Allow only those you would let sit at it.
 
 ## What it keeps
 
-The computers, who may use each, and each user's shell directories and variables, for as long as
-Remote-Computer's template exists. A computer's key is never kept: lose it, and remove the computer and
-add it again. Who holds a screen is forgotten when Remote-Computer stops.
+The computers, each with its key and who added it, who may use each, and each user's shell directories
+and variables, for as long as Remote-Computer's template exists. A computer's key is shown only to
+whoever adds it and to whom `requests` reaches. Who holds a screen is forgotten when Remote-Computer
+stops.
 
 ## If it does not work
 
