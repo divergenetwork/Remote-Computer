@@ -16,14 +16,17 @@
 //!    WebSocket is `<address>/link`, as `ws` or `wss`.
 //! 3. **It connects, and stays connected** ([`connection`]), until it is
 //!    closed or its key is refused (exit `1`).
-//! 4. **The screen is served on the main thread** ([`screen`]), and
-//!    everything else on a runtime beside it.
+//! 4. **The screen is served on the main thread** ([`screen`]), seen and
+//!    worked as [`backend`] chooses, and everything else on a runtime beside
+//!    it.
 //! 5. **It ends cleanly**: on Ctrl+C, its window closed, a shutdown or a
 //!    logoff, a `SIGTERM` or a `SIGHUP`, and a key refused, it removes its
 //!    temporary folder ([`files`]) and exits.
 
+mod backend;
 mod connection;
 mod files;
+mod portal;
 mod print;
 mod screen;
 mod shell;
@@ -145,7 +148,21 @@ fn main() {
         }
     };
     print::note(&format!("remote-computer-link {}: every action its users take on this computer is printed here; close this window or press Ctrl+C to end their access", env!("CARGO_PKG_VERSION")));
-    let (screen, desk) = screen::desk();
+    // How the screen is seen and worked: see `backend`.
+    let choice = backend::choose(std::env::consts::OS, std::env::var("WAYLAND_DISPLAY").ok().as_deref(), std::env::var("XDG_SESSION_TYPE").ok().as_deref(), || portal_answers(runtime.handle()));
+    let seen = match choice {
+        backend::Choice::Os(_) => screen::Backend::Os { enigo: None },
+        #[cfg(target_os = "linux")]
+        backend::Choice::Portal => screen::Backend::Portal(Box::new(portal::Portal::new(runtime.handle().clone()))),
+        #[cfg(not(target_os = "linux"))]
+        backend::Choice::Portal => screen::Backend::Unsupported(backend::unsupported(None)),
+        backend::Choice::Unsupported => {
+            let why = backend::unsupported(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref());
+            print::note(&why);
+            screen::Backend::Unsupported(why)
+        }
+    };
+    let (screen, desk) = screen::desk(seen, choice.display());
     let (folder, held) = match files::own() {
         Ok(own) => own,
         Err(error) => {
@@ -171,6 +188,18 @@ fn main() {
     // long.
     desk.serve();
     drop(held);
+}
+
+/// Whether the desktop portal answers, offering what the link needs: on
+/// Linux alone.
+fn portal_answers(runtime: &tokio::runtime::Handle) -> bool {
+    #[cfg(target_os = "linux")]
+    return portal::probe(runtime);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = runtime;
+        false
+    }
 }
 
 /// Until the person, or the system, ends the link: rule 5. A signal that

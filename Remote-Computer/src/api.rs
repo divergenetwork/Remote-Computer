@@ -196,7 +196,7 @@ async fn computers(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(a
                 let rules = rules.remove(&computer.id).unwrap_or_default();
                 let list = |of: List| rules.iter().filter(|(list, _)| *list == of).map(|(_, who)| who.clone()).collect::<Vec<Who>>();
                 let online = state.links.get(computer.id).is_some();
-                listed.push(json!({ "computer": computer, "online": online, "permit": list(List::Permit), "forbid": list(List::Forbid) }));
+                listed.push(json!({ "computer": computer, "online": online, "use_computer_lock": state.desktops.listed(computer.id, None), "permit": list(List::Permit), "forbid": list(List::Forbid) }));
             }
             Ok(json!({ "computers": listed, "more_before": page.more_before, "more_after": page.more_after }))
         }

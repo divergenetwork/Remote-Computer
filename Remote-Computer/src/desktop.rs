@@ -154,6 +154,28 @@ impl Desktops {
         self.lock(computer).held.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|held| held.user == *user)
     }
 
+    /// The lock of `computer`, as a listing shows it: who holds it, whether
+    /// they are working the desktop now, and how many seconds it lasts yet
+    /// (none while they are); `null` when no one holds it. `you` says
+    /// whether the holder is `viewer`.
+    pub fn listed(&self, computer: i64, viewer: Option<&User>) -> serde_json::Value {
+        let lock = self.locks.lock().unwrap_or_else(PoisonError::into_inner).get(&computer).cloned();
+        let Some(lock) = lock else {
+            return serde_json::Value::Null;
+        };
+        let held = lock.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(held) = held.as_ref() else {
+            return serde_json::Value::Null;
+        };
+        let in_use = held.using > 0;
+        let seconds_left = (!in_use).then(|| held.until.saturating_duration_since(Instant::now()).as_secs());
+        let mut listed = serde_json::json!({ "holder": held.user, "in_use": in_use, "seconds_left": seconds_left });
+        if let Some(viewer) = viewer {
+            listed["you"] = serde_json::json!(held.user == *viewer);
+        }
+        listed
+    }
+
     /// Who holds the desktop of `computer`, if anyone.
     pub fn holder(&self, computer: i64) -> Option<User> {
         self.lock(computer).held.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|held| held.user.clone())
@@ -294,6 +316,19 @@ mod tests {
         desktops.evict(1, &agent(0));
         waiting.await.expect("joined").expect("acquired");
         assert_eq!(desktops.holder(1), Some(agent(1)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_listing_shows_the_holder_and_the_time_left() {
+        let desktops = Desktops::default();
+        assert_eq!(desktops.listed(1, None), serde_json::Value::Null);
+        desktops.acquire(1, "desk", &agent(0), Duration::ZERO).await.expect("acquired");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let listed = desktops.listed(1, Some(&agent(1)));
+        assert_eq!(listed, serde_json::json!({"holder": {"agent": {"template": "t", "index": 0}}, "in_use": false, "seconds_left": 540, "you": false}));
+        let _using = desktops.begin(1, "desk", &agent(0)).expect("held");
+        let listed = desktops.listed(1, Some(&agent(0)));
+        assert_eq!((listed["in_use"].clone(), listed["seconds_left"].clone(), listed["you"].clone()), (serde_json::json!(true), serde_json::Value::Null, serde_json::json!(true)));
     }
 
     #[tokio::test(start_paused = true)]

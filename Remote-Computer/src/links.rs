@@ -157,7 +157,7 @@ mod tests {
     use super::*;
 
     fn hello() -> Hello {
-        Hello { protocol: remote_computer_protocol::VERSION, link: "1.0.0".into(), os: "linux".into(), arch: "x86_64".into(), host: "box".into(), desktop: None, monitors: 0 }
+        Hello { protocol: remote_computer_protocol::VERSION, link: "1.0.0".into(), os: "linux".into(), arch: "x86_64".into(), host: "box".into(), desktop: None, monitors: 0, display: None }
     }
 
     #[tokio::test]

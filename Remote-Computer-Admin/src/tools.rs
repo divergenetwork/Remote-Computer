@@ -170,7 +170,7 @@ pub struct Clear {
 /// Every tool, as `tools/list` states them.
 pub fn all() -> Vec<Tool> {
     vec![
-        tool::<ListComputers>("list_computers", "The computers, by name, a page at a time (`more_before` and `more_after` say whether there are more, which `before` and `after` reach): whether it is linked now, what its link last said of it, and its permit and forbid lists. A user may use a computer when no rule of its forbid list names them and a rule of its permit list does."),
+        tool::<ListComputers>("list_computers", "The computers, by name, a page at a time (`more_before` and `more_after` say whether there are more, which `before` and `after` reach): whether it is linked now, what its link last said of it, who holds its `use_computer_lock` and for how long yet, and its permit and forbid lists. A user may use a computer when no rule of its forbid list names them and a rule of its permit list does."),
         tool::<Add>("add_computer", "Add a computer. Answers its key, shown this once, and how to download and start its link on the computer."),
         tool::<Rename>("rename_computer", "Rename a computer. Its users call it by the new name."),
         tool::<Named>("remove_computer", "Remove a computer: its link is closed, its key no longer works, and no one may use it."),

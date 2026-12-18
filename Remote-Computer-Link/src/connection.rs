@@ -97,7 +97,7 @@ pub async fn run(options: Options, screen: Screen, shells: Shells) -> i32 {
 /// What the link says of itself and the computer: the protocol's rule 1.
 async fn hello(screen: &Screen) -> Hello {
     let (desktop, monitors) = screen.desktop().await;
-    Hello { protocol: VERSION, link: env!("CARGO_PKG_VERSION").to_string(), os: std::env::consts::OS.to_string(), arch: std::env::consts::ARCH.to_string(), host: host(), desktop, monitors }
+    Hello { protocol: VERSION, link: env!("CARGO_PKG_VERSION").to_string(), os: std::env::consts::OS.to_string(), arch: std::env::consts::ARCH.to_string(), host: host(), desktop, monitors, display: Some(screen.display().to_string()) }
 }
 
 /// The computer's name for itself.
@@ -234,7 +234,7 @@ mod tests {
     /// The screen, served on a thread of its own, and the shells, for a
     /// link under test.
     fn parts(name: &str) -> (Screen, Shells, std::path::PathBuf) {
-        let (screen, desk) = crate::screen::desk();
+        let (screen, desk) = crate::screen::desk(crate::screen::Backend::Unsupported("no screen in this test".to_string()), "unsupported");
         std::thread::spawn(move || desk.serve());
         let folder = std::env::temp_dir().join(format!("remote-computer-link-connection-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");

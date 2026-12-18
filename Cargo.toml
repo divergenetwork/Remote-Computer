@@ -34,3 +34,8 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 base64 = { version = "0.22.1" }
 libc = { version = "0.2.191" }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+# The link's Wayland backend (Linux alone): the desktop portal's calls, with
+# the runtime xcap's own use of ashpd already chooses (async-io; ashpd takes
+# one), and PipeWire for the screen cast's frames.
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "remote_desktop", "screencast"] }
+pipewire = { version = "0.10.1" }

@@ -130,6 +130,11 @@ pub struct Hello {
     pub desktop: Option<Desktop>,
     /// How many monitors make the desktop.
     pub monitors: u32,
+    /// How the link sees the screen: `windows`, `macos`, `x11`, `wayland`,
+    /// or `unsupported` (a Wayland desktop the link cannot work yet, whose
+    /// shell still works). Absent from a link that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
 }
 
 /// Which way to scroll.
@@ -364,6 +369,7 @@ mod tests {
             host: "desk".into(),
             desktop: Some(Desktop { x: -2560, y: 0, width: 7680, height: 2880 }),
             monitors: 6,
+            display: Some("wayland".into()),
         }));
         round(&Request { id: 7, user: "agent Fred".into(), action: Action::Shell { command: "ls".into(), timeout_seconds: 120, directory: Some("/home/fred".into()), environment: Environment::from([("A".into(), Some("1".into())), ("PATH_OLD".into(), None)]) } });
         round(&Request { id: 7, user: "agent Fred".into(), action: Action::Shell { command: "ls".into(), timeout_seconds: 120, directory: None, environment: Environment::new() } });

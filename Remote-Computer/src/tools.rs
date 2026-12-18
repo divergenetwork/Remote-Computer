@@ -138,7 +138,7 @@ pub struct UseComputer {
 /// Every tool, as `tools/list` states them.
 pub fn all() -> Vec<Tool> {
     vec![
-        tool::<ListComputers>("list_computers", "The computers you may use, by name: each one's name, whether it is online now, its operating system, and the size of its screenshots. A page at a time: `more_before` and `more_after` say whether there are more, which `before` and `after` reach."),
+        tool::<ListComputers>("list_computers", "The computers you may use, by name: each one's name, whether it is online now, its operating system, the size of its screenshots, and who holds its `use_computer_lock`, if anyone: whether it is you, whether they are working the desktop now, and how many seconds their lock lasts yet. A page at a time: `more_before` and `more_after` say whether there are more, which `before` and `after` reach."),
         tool::<Shell>("shell", "Run one command on a computer: bash on Linux and macOS, PowerShell on Windows. Answers what it wrote (stdout and stderr together, its middle cut past 30000 characters), its exit code and the working directory after it. `cd` and exported variables carry over to your next command in the same channel, and your channels are yours alone."),
         tool::<Acquire>(
             "acquire_use_computer_lock",
@@ -312,11 +312,14 @@ async fn list_computers(state: &State, user: &User, asked: ListComputers) -> Res
         .map(|computer| {
             let open = state.links.get(computer.id);
             let hello = open.as_ref().map(|link| link.hello.clone()).or(computer.hello);
-            let mut listed = json!({ "name": computer.name, "online": open.is_some() });
+            let mut listed = json!({ "name": computer.name, "online": open.is_some(), "use_computer_lock": state.desktops.listed(computer.id, Some(user)) });
             if let Some(hello) = hello {
                 listed["os"] = json!(hello.os);
                 listed["host"] = json!(hello.host);
                 listed["monitors"] = json!(hello.monitors);
+                if let Some(display) = hello.display {
+                    listed["display"] = json!(display);
+                }
                 if let Some(desktop) = hello.desktop {
                     listed["screenshot_size"] = json!(scaled(desktop.size()));
                 }

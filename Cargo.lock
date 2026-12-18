@@ -2699,12 +2699,14 @@ dependencies = [
 name = "remote-computer-link"
 version = "1.0.0"
 dependencies = [
+ "ashpd",
  "base64 0.22.1",
  "chrono",
  "enigo",
  "futures-util",
  "image",
  "libc",
+ "pipewire",
  "remote-computer-protocol",
  "rustls",
  "serde_json",
