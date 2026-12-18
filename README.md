@@ -15,6 +15,209 @@ dials out.
 | [`Remote-Computer-Link`](Remote-Computer-Link) | the program run on a computer, released for Windows, macOS and Linux |
 | [`Remote-Computer-Protocol`](Remote-Computer-Protocol) | what the tool and the link say to each other |
 
+## Setting up the link
+
+The link is the program a computer runs to be used through Remote-Computer. It needs the computer's
+address and key, which Remote-Computer-Admin's `add_computer` answers, and which Remote-Computer's
+request for the computer's link repeats. Whoever has the key can link a computer in this one's place:
+keep it where only you can read it.
+
+The link prints everything its users do, as they do it. It does what it is asked without asking you.
+Stopping it ends their access.
+
+### 1. Download it
+
+Download the archive for the computer's system from the links you were given, and unpack it. Each holds
+one program: `remote-computer-link`, or `remote-computer-link.exe` on Windows. Use the version you were
+given: each release of Remote-Computer hands out the link made for it.
+
+### 2. Try it by hand
+
+```bash
+remote-computer-link --url <address> --key <key>
+```
+
+On Windows, `.\remote-computer-link.exe`. It connects, says so, and stays connected until you stop it
+with Ctrl+C. If it says its key was refused, the key is wrong or the computer was removed.
+
+### 3. Start it with the computer
+
+Every way below runs the link as you, in your own session, once you log in: a program that runs before
+anyone logs in, or as another user, cannot see or work your screen. The shell works either way.
+
+The address and the key go in a file only you can read, never on the command line, where other users of
+the computer could see them.
+
+#### Windows: a task at log on
+
+A Windows service runs where it cannot see the desktop, so the link runs as a scheduled task when you log
+on. In PowerShell, as yourself, with the archive unpacked in your Downloads:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\Remote-Computer"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Copy-Item "$HOME\Downloads\remote-computer-link.exe" $dir
+[Environment]::SetEnvironmentVariable('REMOTE_COMPUTER_URL', '<address>', 'User')
+[Environment]::SetEnvironmentVariable('REMOTE_COMPUTER_KEY', '<key>', 'User')
+$action = New-ScheduledTaskAction -Execute "$dir\remote-computer-link.exe"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName 'Remote-Computer link' -Action $action -Trigger $trigger -Settings $settings
+Start-ScheduledTask -TaskName 'Remote-Computer link'
+```
+
+The link's window opens at every log on and shows what its users do. Closing it ends their access until
+you log on again, or run `Start-ScheduledTask -TaskName 'Remote-Computer link'`.
+
+To remove it: `Unregister-ScheduledTask -TaskName 'Remote-Computer link' -Confirm:$false`.
+
+#### macOS: a LaunchAgent
+
+```bash
+mkdir -p ~/.local/bin ~/Library/LaunchAgents ~/Library/Logs
+cp ~/Downloads/remote-computer-link ~/.local/bin/
+xattr -d com.apple.quarantine ~/.local/bin/remote-computer-link 2>/dev/null
+```
+
+Write `~/Library/LaunchAgents/network.diverge.remote-computer-link.plist`, with your user name, address
+and key in place:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>network.diverge.remote-computer-link</string>
+  <key>ProgramArguments</key><array><string>/Users/<you>/.local/bin/remote-computer-link</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>REMOTE_COMPUTER_URL</key><string><address></string>
+    <key>REMOTE_COMPUTER_KEY</key><string><key></string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>StandardOutPath</key><string>/Users/<you>/Library/Logs/remote-computer-link.log</string>
+  <key>StandardErrorPath</key><string>/Users/<you>/Library/Logs/remote-computer-link.log</string>
+</dict>
+</plist>
+```
+
+```bash
+chmod 600 ~/Library/LaunchAgents/network.diverge.remote-computer-link.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/network.diverge.remote-computer-link.plist
+```
+
+Then, in System Settings, Privacy & Security, allow `remote-computer-link` under both Screen Recording and
+Accessibility (add it with + from `~/.local/bin` if it is not listed), and restart it:
+`launchctl kickstart -k gui/$(id -u)/network.diverge.remote-computer-link`. Without both, the shell works
+and the screen does not. What it does is in `~/Library/Logs/remote-computer-link.log`.
+
+To remove it: `launchctl bootout gui/$(id -u)/network.diverge.remote-computer-link`, and delete the file.
+
+#### Linux
+
+Put the program and the address and key in place, as yourself:
+
+```bash
+mkdir -p ~/.local/bin ~/.config/remote-computer
+cp ~/Downloads/remote-computer-link ~/.local/bin/
+printf 'REMOTE_COMPUTER_URL=%s\nREMOTE_COMPUTER_KEY=%s\n' '<address>' '<key>' > ~/.config/remote-computer/link.env
+chmod 600 ~/.config/remote-computer/link.env
+```
+
+The link needs glibc 2.39 or newer (Ubuntu 24.04 and later), with PipeWire and D-Bus, which every desktop
+has. On X11 the screen works as it is. On GNOME's or KDE's Wayland, the first time the screen is used the
+desktop asks, on the computer's own screen, to allow remote control and screen sharing: approve it once,
+and it is remembered. On any other Wayland desktop only the shell works.
+
+##### systemd
+
+Write `~/.config/systemd/user/remote-computer-link.service`:
+
+```ini
+[Unit]
+Description=Remote-Computer link
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+EnvironmentFile=%h/.config/remote-computer/link.env
+ExecStart=%h/.local/bin/remote-computer-link
+Restart=on-failure
+RestartSec=10
+# 1 is a refused key: starting again would be refused again.
+RestartPreventExitStatus=1
+
+[Install]
+WantedBy=graphical-session.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now remote-computer-link
+journalctl --user -u remote-computer-link -f     # what it does
+```
+
+It starts with your desktop session. For a computer with no desktop, whose shell alone is used, start it
+with the computer instead: put `WantedBy=default.target` in place of `graphical-session.target`, leave out
+`PartOf` and `After`, and run `sudo loginctl enable-linger $USER`.
+
+To remove it: `systemctl --user disable --now remote-computer-link`, and delete the file.
+
+##### OpenRC
+
+OpenRC starts services as root, before anyone logs in, so this one runs as you and reaches your screen on
+X11 through `DISPLAY`. On Wayland, use your desktop's autostart (below) instead. Write
+`/etc/init.d/remote-computer-link`, with your user name in place:
+
+```sh
+#!/sbin/openrc-run
+description="Remote-Computer link"
+command="/home/<you>/.local/bin/remote-computer-link"
+command_user="<you>"
+command_background=true
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/${RC_SVCNAME}.log"
+error_log="/var/log/${RC_SVCNAME}.log"
+
+depend() {
+    need net
+    after display-manager
+}
+
+start_pre() {
+    set -a
+    . /home/<you>/.config/remote-computer/link.env
+    set +a
+    export HOME=/home/<you> DISPLAY="${DISPLAY:-:0}" XAUTHORITY="${XAUTHORITY:-/home/<you>/.Xauthority}"
+}
+```
+
+```bash
+sudo chmod 755 /etc/init.d/remote-computer-link
+sudo rc-update add remote-computer-link default
+sudo rc-service remote-computer-link start
+```
+
+What it does is in `/var/log/remote-computer-link.log`. To remove it:
+`sudo rc-update del remote-computer-link default`, stop it, and delete the file.
+
+##### Any desktop: autostart
+
+Every desktop that follows the XDG autostart standard starts the link when you log in, Wayland included.
+Write `~/.config/autostart/remote-computer-link.desktop`:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Remote-Computer link
+Exec=sh -c 'set -a; . "$HOME/.config/remote-computer/link.env"; exec "$HOME/.local/bin/remote-computer-link"'
+X-GNOME-Autostart-enabled=true
+```
+
+To remove it, delete the file.
+
 ## Releasing
 
 Three workflows, each run by hand from Actions:
