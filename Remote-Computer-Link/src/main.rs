@@ -8,7 +8,7 @@
 //! The rules:
 //!
 //! 1. **It is started with an address and a key**:
-//!    `remote-computer-link --url <address> --key <key>`, or the variables
+//!    `diverge-remote-computer-link --url <address> --key <key>`, or the variables
 //!    `REMOTE_COMPUTER_URL` and `REMOTE_COMPUTER_KEY`; a flag wins over its
 //!    variable. `--help` says so. Arguments that are not these are said, and
 //!    the program exits with `2`.
@@ -37,10 +37,10 @@ use connection::Options;
 
 /// What `--help` prints.
 const USAGE: &str = "\
-remote-computer-link: link this computer to Remote-Computer, so that its users
+diverge-remote-computer-link: link this computer to Remote-Computer, so that its users
 (agents and people) can use it by its shell and its screen.
 
-usage: remote-computer-link --url <address> --key <key>
+usage: diverge-remote-computer-link --url <address> --key <key>
 
   --url <address>  the tool's API address, such as https://host/...;
                    or the variable REMOTE_COMPUTER_URL
@@ -117,19 +117,19 @@ fn main() {
         }
         Ok(Asked::Link { address, key }) => (address, key),
         Err(why) => {
-            let _ = writeln!(std::io::stderr(), "remote-computer-link: {why}\nusage: remote-computer-link --url <address> --key <key> (or --help)");
+            let _ = writeln!(std::io::stderr(), "diverge-remote-computer-link: {why}\nusage: diverge-remote-computer-link --url <address> --key <key> (or --help)");
             std::process::exit(2);
         }
     };
     let socket = match socket(&address) {
         Ok(socket) => socket,
         Err(why) => {
-            let _ = writeln!(std::io::stderr(), "remote-computer-link: {why}");
+            let _ = writeln!(std::io::stderr(), "diverge-remote-computer-link: {why}");
             std::process::exit(2);
         }
     };
     if key.chars().any(|character| character.is_control() || !character.is_ascii()) {
-        let _ = writeln!(std::io::stderr(), "remote-computer-link: the key is letters, digits and punctuation, with no spaces or other characters");
+        let _ = writeln!(std::io::stderr(), "diverge-remote-computer-link: the key is letters, digits and punctuation, with no spaces or other characters");
         std::process::exit(2);
     }
     // Before anything measures the screen: see `screen`'s rule 2.
@@ -143,11 +143,11 @@ fn main() {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
-            let _ = writeln!(std::io::stderr(), "remote-computer-link: the runtime could not be started: {error}");
+            let _ = writeln!(std::io::stderr(), "diverge-remote-computer-link: the runtime could not be started: {error}");
             std::process::exit(1);
         }
     };
-    print::note(&format!("remote-computer-link {}: every action its users take on this computer is printed here; close this window or press Ctrl+C to end their access", env!("CARGO_PKG_VERSION")));
+    print::note(&format!("diverge-remote-computer-link {}: every action its users take on this computer is printed here; close this window or press Ctrl+C to end their access", env!("CARGO_PKG_VERSION")));
     // How the screen is seen and worked: see `backend`.
     let choice = backend::choose(std::env::consts::OS, std::env::var("WAYLAND_DISPLAY").ok().as_deref(), std::env::var("XDG_SESSION_TYPE").ok().as_deref(), || portal_answers(runtime.handle()));
     let seen = match choice {
@@ -166,7 +166,7 @@ fn main() {
     let (folder, held) = match files::own() {
         Ok(own) => own,
         Err(error) => {
-            let _ = writeln!(std::io::stderr(), "remote-computer-link: the folder for shell commands' files could not be made in {}: {error}", std::env::temp_dir().display());
+            let _ = writeln!(std::io::stderr(), "diverge-remote-computer-link: the folder for shell commands' files could not be made in {}: {error}", std::env::temp_dir().display());
             std::process::exit(1);
         }
     };

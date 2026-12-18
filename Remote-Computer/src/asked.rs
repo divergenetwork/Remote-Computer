@@ -203,7 +203,7 @@ pub fn text(computer: &Unlinked, address: &str) -> String {
     format!(
         "The computer `{name}` is not linked to Remote-Computer, so no one can use it: its link is not running. {when}\n\n\
          To link it, download the link {link} for its system and unpack it:\n\n{downloads}\n\n\
-         Then start it with this, and keep it running (`.\\remote-computer-link.exe` on Windows):\n\n\
+         Then start it with this, and keep it running (`.\\diverge-remote-computer-link.exe` on Windows):\n\n\
          ```text\n{command}\n```\n\n\
          To have it start by itself with the computer, set it up as a service: [setting up the link]({setup}).\n\n\
          Whoever has this key can link a computer in this one's place: keep it to yourself.\n\n\
@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn the_request_says_how_to_link_the_computer() {
         let text = text(&computer(None), "https://x.example/a/b");
-        assert!(text.contains("```text\nremote-computer-link --url https://x.example/a/b --key k3y\n```"), "{text}");
+        assert!(text.contains("```text\ndiverge-remote-computer-link --url https://x.example/a/b --key k3y\n```"), "{text}");
         assert!(text.contains("never connected since the computer was added, 2026-12-18 09:30 UTC"), "{text}");
         assert_eq!(text.matches(protocol::DOWNLOADS).count(), protocol::ASSETS.len());
         assert!(text.contains(protocol::SETUP));

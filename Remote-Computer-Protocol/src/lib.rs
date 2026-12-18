@@ -61,12 +61,12 @@ pub const DOWNLOADS: &str = concat!("https://github.com/divergenetwork/Remote-Co
 
 /// The link's downloads: each system, and its asset.
 pub const ASSETS: [(&str, &str); 6] = [
-    ("Windows, x86-64", "remote-computer-link-windows-x86_64.zip"),
-    ("Windows, ARM", "remote-computer-link-windows-aarch64.zip"),
-    ("macOS, Apple silicon", "remote-computer-link-macos-aarch64.tar.gz"),
-    ("macOS, Intel", "remote-computer-link-macos-x86_64.tar.gz"),
-    ("Linux, x86-64", "remote-computer-link-linux-x86_64.tar.gz"),
-    ("Linux, ARM", "remote-computer-link-linux-aarch64.tar.gz"),
+    ("Windows, x86-64", "diverge-remote-computer-link-windows-x86_64.zip"),
+    ("Windows, ARM", "diverge-remote-computer-link-windows-aarch64.zip"),
+    ("macOS, Apple silicon", "diverge-remote-computer-link-macos-aarch64.tar.gz"),
+    ("macOS, Intel", "diverge-remote-computer-link-macos-x86_64.tar.gz"),
+    ("Linux, x86-64", "diverge-remote-computer-link-linux-x86_64.tar.gz"),
+    ("Linux, ARM", "diverge-remote-computer-link-linux-aarch64.tar.gz"),
 ];
 
 /// How to set the link up, as a service that starts with the computer
@@ -75,13 +75,12 @@ pub const SETUP: &str = "https://github.com/divergenetwork/Remote-Computer#setti
 
 /// The link's downloads, a line each: `- <system>: <address>`.
 pub fn downloads() -> String {
-    ASSETS.iter().map(|(system, asset)| format!("- {system}: {DOWNLOADS}/{asset}")).collect::<Vec<_>>().join("
-")
+    ASSETS.iter().map(|(system, asset)| format!("- {system}: {DOWNLOADS}/{asset}")).collect::<Vec<_>>().join("\n")
 }
 
 /// The command that starts the link, for a computer's address and key.
 pub fn command(address: &str, key: &str) -> String {
-    format!("remote-computer-link --url {address} --key {key}")
+    format!("diverge-remote-computer-link --url {address} --key {key}")
 }
 
 /// A size, in pixels.
@@ -454,6 +453,18 @@ mod tests {
         assert_eq!(LINK, version, "the link handed out is the link's own version");
         assert!(DOWNLOADS.ends_with(&format!("/releases/download/link-v{version}")), "{DOWNLOADS}");
         assert_eq!(downloads().matches(DOWNLOADS).count(), ASSETS.len());
+        assert_eq!(downloads().lines().count(), ASSETS.len());
+    }
+
+    /// The README's downloads are the link these tools hand out, and its
+    /// setup section is where [`SETUP`] points.
+    #[test]
+    fn the_readme_downloads_the_link_handed_out() {
+        let readme = include_str!("../../README.md");
+        for (_, asset) in ASSETS {
+            assert!(readme.contains(&format!("{DOWNLOADS}/{asset}")), "the README downloads {asset} of link {LINK}");
+        }
+        assert!(readme.contains("\n## Setting up the link\n") && SETUP.ends_with("#setting-up-the-link"));
     }
 
     #[test]

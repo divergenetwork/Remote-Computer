@@ -72,7 +72,7 @@ To link a computer, ask your agent to add it, and run what it answers on that co
 download for its system, then
 
 ```bash
-remote-computer-link --url <address> --key <key>
+diverge-remote-computer-link --url <address> --key <key>
 ```
 
 and keep it running, best as a service:

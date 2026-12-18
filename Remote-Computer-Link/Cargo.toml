@@ -11,7 +11,7 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "remote-computer-link"
+name = "diverge-remote-computer-link"
 path = "src/main.rs"
 
 [dependencies]

@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn an_output_of_any_size_is_answered_in_the_memory_of_what_is_shown() {
-        let folder = std::env::temp_dir().join(format!("remote-computer-link-shown-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("diverge-remote-computer-link-shown-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         let path = folder.join("output");
         std::fs::write(&path, "all of it\n").expect("a file");
@@ -533,7 +533,7 @@ mod tests {
         /// Shells of a test's own, in a folder of its own, and that folder
         /// with a `sub` in it.
         fn fresh(name: &str) -> (Shells, PathBuf) {
-            let folder = std::env::temp_dir().join(format!("remote-computer-link-test-{}-{name}", std::process::id()));
+            let folder = std::env::temp_dir().join(format!("diverge-remote-computer-link-test-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&folder);
             std::fs::create_dir_all(folder.join("sub")).expect("a folder");
             let folder = folder.canonicalize().expect("the folder");

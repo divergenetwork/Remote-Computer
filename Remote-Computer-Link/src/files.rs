@@ -3,7 +3,7 @@
 //!
 //! The rules:
 //!
-//! 1. **Each running link has a folder of its own**: `remote-computer-link/`
+//! 1. **Each running link has a folder of its own**: `diverge-remote-computer-link/`
 //!    in the system's temporary folder, then the link's process id. In it is
 //!    the file [`HELD`], which the link holds locked for its whole life.
 //! 2. **A link removes its folder when it ends** ([`remove`]): on Ctrl+C,
@@ -22,7 +22,7 @@ const HELD: &str = "held";
 
 /// The folder every link's own folder is in.
 fn root() -> PathBuf {
-    std::env::temp_dir().join("remote-computer-link")
+    std::env::temp_dir().join("diverge-remote-computer-link")
 }
 
 /// This link's own folder, made, with the file that says it is running held
@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_cleared_only_when_its_link_is_gone() {
-        let root = std::env::temp_dir().join(format!("remote-computer-link-files-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("diverge-remote-computer-link-files-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         // A running link's folder, an ended link's, one of no link's, and a
         // loose file.

@@ -89,7 +89,7 @@ impl Frames {
             let held = held.clone();
             let broken = broken.clone();
             std::thread::Builder::new()
-                .name("remote-computer-link pipewire".to_string())
+                .name("diverge-remote-computer-link pipewire".to_string())
                 .spawn(move || {
                     if let Err(why) = run(fd, &nodes, &held, &broken, quitting, &started) {
                         let _ = started.send(Err(why));
@@ -240,7 +240,7 @@ fn run(fd: OwnedFd, nodes: &[(u32, Option<u64>)], held: &[Arc<Held>], broken: &A
             // 0.3.44 ignores it, and the node id still finds the stream.
             properties.insert("target.object", serial.to_string());
         }
-        let stream = StreamRc::new(core.clone(), "remote-computer-link", properties).map_err(failed("A monitor's stream could not be made"))?;
+        let stream = StreamRc::new(core.clone(), "diverge-remote-computer-link", properties).map_err(failed("A monitor's stream could not be made"))?;
         let (on_state, on_param, on_process) = (broken.clone(), held.clone(), held.clone());
         let buffers = buffers.clone();
         let listener = stream

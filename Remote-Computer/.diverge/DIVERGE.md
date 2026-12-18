@@ -372,7 +372,7 @@ system, and the command that starts it with the computer's address and key. On t
 the link, unpack it, and start it:
 
 ```bash
-remote-computer-link --url <address> --key <key>
+diverge-remote-computer-link --url <address> --key <key>
 ```
 
 Set it up to start by itself with the computer, as a task on Windows, a LaunchAgent on macOS, or a

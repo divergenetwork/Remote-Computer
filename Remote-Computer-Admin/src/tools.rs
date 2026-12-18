@@ -227,18 +227,14 @@ fn instructions(added: &Value) -> String {
     let text = |member: &str| added.get(member).and_then(Value::as_str).unwrap_or_default().to_string();
     let (computer, key, address) = (text("computer"), text("key"), text("address"));
     format!(
-        "Added the computer {computer:?}. Its key is in the command below; whoever has it can link a computer in this one's place.
-
-         On that computer, download the link {link} for its system and unpack it:
-{downloads}
-
-         Then start it, and keep it running for as long as the computer is to be used:
-
-         {command}
-
-         (`.\remote-computer-link.exe` on Windows.) It prints everything its users do. Closing it ends their access.          To have it start by itself with the computer, set it up as a service: {setup}
-
-         Until the link connects, and whenever it is not connected, whoever Remote-Computer's `requests` reach is asked to start it.          Then say who may use the computer with `permit`.",
+        "Added the computer {computer:?}. Its key is in the command below; whoever has it can link a computer in this one's place.\n\n\
+         On that computer, download the link {link} for its system and unpack it:\n{downloads}\n\n\
+         Then start it, and keep it running for as long as the computer is to be used:\n\n\
+         {command}\n\n\
+         (`.\\diverge-remote-computer-link.exe` on Windows.) It prints everything its users do. Closing it ends their access. \
+         To have it start by itself with the computer, set it up as a service: {setup}\n\n\
+         Until the link connects, and whenever it is not connected, whoever Remote-Computer's `requests` reach is asked to start it. \
+         Then say who may use the computer with `permit`.",
         link = protocol::LINK,
         downloads = protocol::downloads(),
         command = protocol::command(&address, &key),
@@ -277,5 +273,7 @@ mod tests {
         assert!(text.contains("--url https://x.example/a/b --key k3y"), "{text}");
         assert_eq!(text.matches(protocol::DOWNLOADS).count(), protocol::ASSETS.len());
         assert!(text.contains(protocol::SETUP));
+        assert!(text.contains("place.\n\nOn that computer"), "{text}");
+        assert!(text.contains("(`.\\diverge-remote-computer-link.exe` on Windows.) It prints"), "{text}");
     }
 }

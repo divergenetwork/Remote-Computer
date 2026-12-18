@@ -236,7 +236,7 @@ mod tests {
     fn parts(name: &str) -> (Screen, Shells, std::path::PathBuf) {
         let (screen, desk) = crate::screen::desk(crate::screen::Backend::Unsupported("no screen in this test".to_string()), "unsupported");
         std::thread::spawn(move || desk.serve());
-        let folder = std::env::temp_dir().join(format!("remote-computer-link-connection-{}-{name}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("diverge-remote-computer-link-connection-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         (screen, Shells::new(folder.clone()), folder)
     }

@@ -7,14 +7,14 @@
 #   `<version>` is the `version` of `Remote-Computer-Link/Cargo.toml`. It
 #   holds six archives, each with its `.sha256`:
 #
-#     remote-computer-link-windows-x86_64.zip
-#     remote-computer-link-windows-aarch64.zip
-#     remote-computer-link-macos-x86_64.tar.gz
-#     remote-computer-link-macos-aarch64.tar.gz
-#     remote-computer-link-linux-x86_64.tar.gz
-#     remote-computer-link-linux-aarch64.tar.gz
+#     diverge-remote-computer-link-windows-x86_64.zip
+#     diverge-remote-computer-link-windows-aarch64.zip
+#     diverge-remote-computer-link-macos-x86_64.tar.gz
+#     diverge-remote-computer-link-macos-aarch64.tar.gz
+#     diverge-remote-computer-link-linux-x86_64.tar.gz
+#     diverge-remote-computer-link-linux-aarch64.tar.gz
 #
-#   Each archive holds the one program, `remote-computer-link` (with
+#   Each archive holds the one program, `diverge-remote-computer-link` (with
 #   `.exe` on Windows), and nothing else.
 #
 #   The names are the ones Remote-Computer-Admin hands out: `ASSETS` in
@@ -114,7 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           ext=tar.gz; [ "${{ matrix.os }}" = windows ] && ext=zip
-          file="remote-computer-link-${{ matrix.os }}-${{ matrix.arch }}.$ext"
+          file="diverge-remote-computer-link-${{ matrix.os }}-${{ matrix.arch }}.$ext"
           echo "file=$file" >> "$GITHUB_OUTPUT"
           names="$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')"
           if grep -qxF "$file" <<<"$names" && grep -qxF "$file.sha256" <<<"$names"; then
@@ -143,9 +143,9 @@ jobs:
           set -euo pipefail
           mkdir dist
           if [ "${{ matrix.os }}" = windows ]; then
-            pwsh -NoProfile -Command "Compress-Archive -Path target/release/remote-computer-link.exe -DestinationPath 'dist/$FILE'"
+            pwsh -NoProfile -Command "Compress-Archive -Path target/release/diverge-remote-computer-link.exe -DestinationPath 'dist/$FILE'"
           else
-            tar -czf "dist/$FILE" -C target/release remote-computer-link
+            tar -czf "dist/$FILE" -C target/release diverge-remote-computer-link
           fi
           cd dist
           if command -v sha256sum >/dev/null; then sum="$(sha256sum "$FILE")"; else sum="$(shasum -a 256 "$FILE")"; fi

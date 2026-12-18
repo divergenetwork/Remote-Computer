@@ -2,7 +2,7 @@
 //!
 //! The rules:
 //!
-//! 1. **It is kept in one file**: `remote-computer-link/restore-token` in
+//! 1. **It is kept in one file**: `diverge-remote-computer-link/restore-token` in
 //!    `$XDG_STATE_HOME`, or in `~/.local/state` where that is not set
 //!    ([`path`]). It is the link's only file that outlives it, and holds
 //!    nothing of any caller's.
@@ -23,7 +23,7 @@ pub fn path(state_home: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
         Some(state) => state,
         None => home?.join(".local").join("state"),
     };
-    Some(state.join("remote-computer-link").join("restore-token"))
+    Some(state.join("diverge-remote-computer-link").join("restore-token"))
 }
 
 /// The token kept at `path`, where there is one: rule 3.
@@ -57,18 +57,18 @@ mod tests {
     #[test]
     fn the_token_is_kept_in_the_state_folder() {
         let home = Path::new("/home/ann");
-        assert_eq!(path(Some("/var/state"), Some(home)), Some(PathBuf::from("/var/state/remote-computer-link/restore-token")));
-        assert_eq!(path(None, Some(home)), Some(PathBuf::from("/home/ann/.local/state/remote-computer-link/restore-token")));
+        assert_eq!(path(Some("/var/state"), Some(home)), Some(PathBuf::from("/var/state/diverge-remote-computer-link/restore-token")));
+        assert_eq!(path(None, Some(home)), Some(PathBuf::from("/home/ann/.local/state/diverge-remote-computer-link/restore-token")));
         // A relative one is not one.
-        assert_eq!(path(Some("state"), Some(home)), Some(PathBuf::from("/home/ann/.local/state/remote-computer-link/restore-token")));
+        assert_eq!(path(Some("state"), Some(home)), Some(PathBuf::from("/home/ann/.local/state/diverge-remote-computer-link/restore-token")));
         assert_eq!(path(None, None), None);
     }
 
     #[test]
     fn a_token_is_saved_read_and_replaced() {
-        let folder = std::env::temp_dir().join(format!("remote-computer-link-token-test-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("diverge-remote-computer-link-token-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        let path = folder.join("remote-computer-link").join("restore-token");
+        let path = folder.join("diverge-remote-computer-link").join("restore-token");
         assert_eq!(read(&path), None);
         save(&path, "first-token").expect("saved");
         assert_eq!(read(&path).as_deref(), Some("first-token"));

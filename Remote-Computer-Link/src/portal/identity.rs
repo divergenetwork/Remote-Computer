@@ -76,8 +76,8 @@ mod tests {
         let home = Path::new("/home/ann");
         assert_eq!(entry_path(None, Some(home)), Some(PathBuf::from("/home/ann/.local/share/applications/network.diverge.RemoteComputerLink.desktop")));
         assert_eq!(entry_path(Some("/data"), Some(home)), Some(PathBuf::from("/data/applications/network.diverge.RemoteComputerLink.desktop")));
-        let entry = entry(Path::new("/home/ann/bin/remote-computer-link"));
-        assert!(entry.starts_with("[Desktop Entry]\n") && entry.contains("\nNoDisplay=true\n") && entry.contains("\nExec=/home/ann/bin/remote-computer-link\n"), "{entry}");
+        let entry = entry(Path::new("/home/ann/bin/diverge-remote-computer-link"));
+        assert!(entry.starts_with("[Desktop Entry]\n") && entry.contains("\nNoDisplay=true\n") && entry.contains("\nExec=/home/ann/bin/diverge-remote-computer-link\n"), "{entry}");
         assert_eq!(quoted("/opt/my link/$x\"%"), "\"/opt/my link/\\$x\\\"%%\"");
     }
 }
