@@ -10,6 +10,8 @@
 //! so the program listens before anything else.
 
 mod api;
+mod arguments;
+mod asked;
 mod caller;
 mod channels;
 mod daemon;
@@ -37,11 +39,7 @@ use crate::server::{RemoteComputer, State};
 /// `.diverge/DIVERGE.md`.
 const NAME: &str = "remote-computer";
 
-/// The arguments the tool takes: none.
-#[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(title = "Arguments", description = "Remote-Computer takes no arguments: `{}`. Any member is refused.")]
-pub struct Arguments {}
+pub use crate::arguments::Arguments;
 
 /// The program: the server, or on `--schema`, the schema.
 fn main() {
@@ -66,6 +64,7 @@ fn main() {
 /// registration, the MCP server at `/mcp`, and the API beneath `/api`.
 async fn serve() {
     let state = Arc::new(State::default());
+    tokio::spawn(asked::run(state.clone()));
     let server = RemoteComputer::new(state.clone());
     let mcp = StreamableHttpService::new(move || Ok(server.clone()), sessions(), StreamableHttpServerConfig::default());
     let app = axum::Router::new().route("/register", axum::routing::post(register::register)).nest_service("/mcp", mcp).merge(api::routes()).with_state(state);

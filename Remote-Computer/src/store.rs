@@ -3,11 +3,13 @@
 //!
 //! The rules:
 //!
-//! 1. **A computer is its name and its key's hash.** The key itself is
-//!    never kept: it is said once, when the computer is added, and a link
-//!    is known by the hash of the key it presents. Names are unique.
+//! 1. **A computer is its name, its key, and who added it.** A link is known
+//!    by the hash of the key it presents. The key is kept for the request
+//!    that asks for the link to be started ([`asked`](crate::asked)), and
+//!    is never listed. Names are unique.
 //! 2. **What its link last said of it** (its hello) and when it was last
-//!    seen are kept beside it.
+//!    seen are kept beside it: when the link connected, and again when it
+//!    ended.
 //! 3. **Each user's shell channels** on it: each one's working directory and
 //!    environment ([`channels`](crate::channels)).
 //! 4. **Who may use it** is its rules ([`rules`](crate::rules)): each a
@@ -38,6 +40,8 @@ CREATE TABLE IF NOT EXISTS remote_computer.computers (
     id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name       TEXT NOT NULL UNIQUE CHECK (char_length(name) BETWEEN 1 AND 60),
     key_hash   TEXT NOT NULL UNIQUE,
+    key        TEXT NOT NULL,
+    added_by   JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_seen  TIMESTAMPTZ,
     hello      JSONB
@@ -101,7 +105,7 @@ pub fn key() -> Result<String, Failure> {
     Ok(hex::encode(bytes))
 }
 
-/// A key's hash, as kept: rule 1.
+/// A key's hash, by which a link is known: rule 1.
 pub fn hash(key: &str) -> String {
     hex::encode(Sha256::digest(key.as_bytes()))
 }
@@ -172,17 +176,42 @@ fn taken(error: sqlx::Error, name: &str) -> Failure {
     }
 }
 
-/// A computer added: its key, said this once (rule 1).
-pub async fn add(pool: &PgPool, name: &str) -> Result<(Computer, String), Failure> {
+/// A computer added by `added_by`: it, and its key (rule 1).
+pub async fn add(pool: &PgPool, name: &str, added_by: &User) -> Result<(Computer, String), Failure> {
     let name = checked(name)?;
     let key = key()?;
-    let row = sqlx::query_as(sqlx::AssertSqlSafe(format!("INSERT INTO remote_computer.computers (name, key_hash) VALUES ($1, $2) RETURNING {COLUMNS}")))
+    let row = sqlx::query_as(sqlx::AssertSqlSafe(format!("INSERT INTO remote_computer.computers (name, key_hash, key, added_by) VALUES ($1, $2, $3, $4) RETURNING {COLUMNS}")))
         .bind(name)
         .bind(hash(&key))
+        .bind(&key)
+        .bind(sqlx::types::Json(added_by))
         .fetch_one(pool)
         .await
         .map_err(|error| taken(error, name))?;
     Ok((computer(row), key))
+}
+
+/// A computer as the request for its link has it ([`asked`](crate::asked)):
+/// its name, its key, who added it, when, and when its link was last seen,
+/// if ever.
+#[derive(Debug, Clone)]
+pub struct Unlinked {
+    pub id: i64,
+    pub name: String,
+    pub key: String,
+    pub added_by: User,
+    pub created_at: DateTime<Utc>,
+    pub last_seen: Option<DateTime<Utc>>,
+}
+
+/// An [`Unlinked`]'s row.
+type UnlinkedRow = (i64, String, String, sqlx::types::Json<User>, DateTime<Utc>, Option<DateTime<Utc>>);
+
+/// Every computer, as its request has it.
+pub async fn unlinked(pool: &PgPool) -> Result<Vec<Unlinked>, Failure> {
+    let rows: Vec<UnlinkedRow> =
+        sqlx::query_as("SELECT id, name, key, added_by, created_at, last_seen FROM remote_computer.computers ORDER BY id").fetch_all(pool).await?;
+    Ok(rows.into_iter().map(|(id, name, key, added_by, created_at, last_seen)| Unlinked { id, name, key, added_by: added_by.0, created_at, last_seen }).collect())
 }
 
 /// The id of the computer named `name`, which must be.
@@ -267,7 +296,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_key_is_random_and_only_its_hash_is_kept() {
+    fn a_key_is_random_and_known_by_its_hash() {
         let (one, two) = (key().expect("a key"), key().expect("a key"));
         assert_eq!(one.len(), 64);
         assert_ne!(one, two);

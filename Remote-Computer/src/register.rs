@@ -30,15 +30,18 @@ pub fn own(registered: &Request) -> reference::Tool {
 
 /// What Remote-Computer asks of the daemon: its own record, for the agents
 /// that have it and the address its API is exposed at; the roles and the
-/// accounts, for the accounts that may use it; and the accounts and the
-/// agents that have it, for their tags.
-fn permissions() -> Vec<Grant> {
-    vec![
+/// accounts, for the accounts that may use it; the accounts and the
+/// agents that have it, for their tags; and to make requests of whom
+/// `requests` reaches ([`asked`](crate::asked)).
+fn permissions(requests: &[crate::arguments::Request]) -> Vec<Grant> {
+    let mut grants = vec![
         Grant::Tools(tools::Permission::Over { actions: vec![tools::Over::Get], within: tools::Within::Itself }),
         Grant::Roles(roles::Permission::Over { actions: vec![roles::Over::List], within: Reach::Any }),
         Grant::Accounts(accounts::Permission::Over { actions: vec![accounts::Over::Get, accounts::Over::List], within: Reach::Any }),
         Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Get, agents::Over::List], within: agents::Within::Attached }),
-    ]
+    ];
+    grants.extend(requests.iter().cloned().map(Grant::from));
+    grants
 }
 
 /// A refusal, with its kind and why.
@@ -50,12 +53,12 @@ fn refused(kind: &str, error: &str) -> (StatusCode, Json<Value>) {
 /// an owner that is not the template (Remote-Computer is one for its
 /// template); a second registration is `409`. Otherwise `200`.
 pub async fn register(Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
-    serde_json::from_value::<Arguments>(request.arguments.clone()).map_err(|error| refused("arguments", &error.to_string()))?;
+    let arguments = serde_json::from_value::<Arguments>(request.arguments.clone()).map_err(|error| refused("arguments", &error.to_string()))?;
     let Which::Owner(key::Owner::Template) = request.which else {
         return Err(refused("owner", "Remote-Computer is its template's, and this registration says otherwise"));
     };
     if REGISTERED.set(request).is_err() {
         return Err((StatusCode::CONFLICT, Json(json!({ "kind": "registered", "error": "Remote-Computer is registered, and it never changes" }))));
     }
-    Ok((StatusCode::OK, Json(Response { dependencies: Vec::new(), permissions: permissions() })))
+    Ok((StatusCode::OK, Json(Response { dependencies: Vec::new(), permissions: permissions(&arguments.requests) })))
 }

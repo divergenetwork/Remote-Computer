@@ -1,5 +1,5 @@
 //! The daemon, as Remote-Computer reaches it: its users and their tags, and
-//! the address its API is exposed at.
+//! the address its API is exposed at, and the requests it makes.
 //!
 //! Nothing is held open. Remote-Computer's own record is read once; every
 //! list is read to its `listed` and cancelled.
@@ -8,12 +8,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::container_proxy::inside::register::request::Request;
+use diverge_sdk::daemon::client::Cancel;
+use diverge_sdk::daemon::endpoints::requests::create;
 use diverge_sdk::daemon::endpoints::{accounts, agents, roles, tools};
 use diverge_sdk::daemon::reference;
 use diverge_sdk::daemon::expose::Door;
 use diverge_sdk::shared::Identity;
 use diverge_sdk::wire::client::handle::Handle;
 use futures_util::StreamExt as _;
+use rmcp::model::ContentBlock;
 use tokio::sync::Mutex;
 
 use crate::caller::{self, User};
@@ -67,6 +70,21 @@ impl Daemon {
             self.forget().await;
         }
         outcome
+    }
+
+    /// A request of whom the arguments' `requests` reach, saying `text`
+    /// and taking no answer, made and held open: its answers, and what
+    /// withdraws it. One that cannot be made on the held connection is made
+    /// on a new one.
+    pub async fn ask(&self, client: &Client, text: &str) -> Result<(create::client::execute::ExecuteStream, Cancel), Failure> {
+        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], respondable: false, to: create::client::request::To::All, relay: None };
+        let handle = self.handle(client).await?;
+        if let Ok(opened) = create::client::execute::execute(&handle, &request).await {
+            return Ok(opened);
+        }
+        self.forget().await;
+        let handle = self.handle(client).await?;
+        create::client::execute::execute(&handle, &request).await.map_err(|error| Failure::Daemon(error.to_string()))
     }
 
     /// The address Remote-Computer's API is exposed at, with no trailing

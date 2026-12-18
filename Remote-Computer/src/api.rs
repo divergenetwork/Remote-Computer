@@ -107,6 +107,7 @@ async fn linked(state: Arc<State>, computer: i64, socket: WebSocket) {
         let _ = store::seen(pool, computer, &hello).await;
     }
     let (link, mut requests) = state.links.open(computer, hello);
+    state.asks.up(computer).await;
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(PING);
         ping.tick().await;
@@ -145,6 +146,9 @@ async fn linked(state: Arc<State>, computer: i64, socket: WebSocket) {
     }
     state.links.ended(computer, &link);
     writer.abort();
+    if state.links.get(computer).is_none() {
+        state.asks.down(computer).await;
+    }
     if let Ok(pool) = state.store.pool(&state.client).await {
         let _ = store::seen(pool, computer, &link.hello).await;
     }
@@ -211,9 +215,17 @@ struct Named {
     computer: String,
 }
 
-/// `POST /api/admin/add`: a computer added; its key, this once, and the
-/// address its link is started with.
-async fn add(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Named>) -> Response {
+/// A computer to add, and who is adding it, as the admin tool's caller.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Add {
+    computer: String,
+    added_by: User,
+}
+
+/// `POST /api/admin/add`: a computer added; its key, and the address its
+/// link is started with.
+async fn add(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Add>) -> Response {
     answered(
         async {
             admitted(&headers)?;
@@ -224,7 +236,7 @@ async fn add(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): 
                     "Remote-Computer's API is not exposed, so no computer could link to it: create its template with an `expose` of its `api` door, on a provider that exposes"
                 ));
             };
-            let (computer, key) = store::add(pool, &body.computer).await?;
+            let (computer, key) = store::add(pool, &body.computer, &body.added_by).await?;
             Ok(json!({ "computer": computer.name, "key": key, "address": address }))
         }
         .await,
@@ -246,6 +258,7 @@ async fn rename(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body
             admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
             store::rename(pool, &body.computer, &body.to).await?;
+            state.asks.changed();
             Ok(json!({ "renamed": body.to.trim() }))
         }
         .await,
@@ -262,6 +275,7 @@ async fn remove(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body
             state.links.remove(id);
             state.desktops.remove(id);
             state.channels.remove(id);
+            state.asks.changed();
             Ok(json!({ "removed": body.computer }))
         }
         .await,

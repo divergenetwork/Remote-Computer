@@ -7,6 +7,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, Conte
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 
+use crate::asked::Asks;
 use crate::caller;
 use crate::channels::Channels;
 use crate::daemon::Daemon;
@@ -30,6 +31,8 @@ pub struct State {
     pub desktops: Desktops,
     /// Each channel's queue.
     pub channels: Channels,
+    /// The requests for links not running.
+    pub asks: Asks,
 }
 
 /// The server one MCP session is served by: every session is a clone of
