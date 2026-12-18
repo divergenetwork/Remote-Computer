@@ -2686,6 +2686,7 @@ dependencies = [
  "axum",
  "diverge-sdk",
  "futures-util",
+ "remote-computer-protocol",
  "reqwest 0.12.28",
  "rmcp",
  "schemars",

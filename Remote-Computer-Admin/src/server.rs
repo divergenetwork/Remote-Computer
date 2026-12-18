@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use diverge_sdk::container_proxy::inside::Client;
-use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig};
+use diverge_sdk::shared::mcp::attestation::{self, Caller};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 
@@ -48,13 +49,35 @@ impl ServerHandler for Admin {
     }
 
     /// Every call, its own failure its error result, for the caller to read.
-    async fn call_tool(&self, request: CallToolRequestParams, _context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+    async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         if !tools::NAMES.contains(&request.name.as_ref()) {
             return Err(ErrorData::invalid_params(format!("Remote-Computer-Admin has no tool named {}", request.name), None));
         }
-        Ok(CallToolResponse::from(match tools::call(&self.state, &request.name, request.arguments.unwrap_or_default()).await {
+        // rmcp moves a request's `_meta` into the context; the params' own
+        // is read only when the context holds none.
+        let attested = |meta: &MetaObject| meta.0.contains_key(diverge_sdk::shared::mcp::KEY);
+        let meta = match request.meta.as_ref() {
+            Some(meta) if !attested(&context.meta.0) && attested(&meta.0) => meta,
+            _ => &context.meta,
+        };
+        let caller = match caller(meta) {
+            Ok(caller) => caller,
+            Err(error) => return Ok(CallToolResponse::from(CallToolResult::error(vec![ContentBlock::text(error)]))),
+        };
+        Ok(CallToolResponse::from(match tools::call(&self.state, &caller, &request.name, request.arguments.unwrap_or_default()).await {
             Ok(result) => result,
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
         }))
+    }
+}
+
+/// Who is calling, as the daemon attests it: an agent, by its template and
+/// index, or an account, by its identity, as Remote-Computer names its
+/// users. Anyone else is refused.
+fn caller(meta: &MetaObject) -> Result<serde_json::Value, String> {
+    match attestation::request(meta).map_err(|error| error.to_string())? {
+        Caller::Agent(agent) => Ok(serde_json::json!({ "agent": { "template": agent.key.template, "index": agent.key.index } })),
+        Caller::Client { identity, .. } => Ok(serde_json::json!({ "account": { "issuer": identity.issuer, "subject": identity.subject } })),
+        _ => Err("only agents and accounts use Remote-Computer-Admin".to_string()),
     }
 }

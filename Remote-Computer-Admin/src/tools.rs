@@ -8,30 +8,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use remote_computer_protocol as protocol;
+
 use crate::server::State;
-
-/// The link this release of the admin tool hands out: the version of
-/// `Remote-Computer-Link/Cargo.toml`, which its release tags `link-v<it>`.
-macro_rules! link {
-    () => {
-        "1.0.0"
-    };
-}
-
-/// Where the link is downloaded from: its release, `link!()`'s, by the
-/// asset's name. Never `latest`: each release of the admin tool names the
-/// link it was made with.
-const DOWNLOADS: &str = concat!("https://github.com/divergenetwork/Remote-Computer/releases/download/link-v", link!());
-
-/// The link's downloads: each system, and its asset.
-const ASSETS: [(&str, &str); 6] = [
-    ("Windows, x86-64", "remote-computer-link-windows-x86_64.zip"),
-    ("Windows, ARM", "remote-computer-link-windows-aarch64.zip"),
-    ("macOS, Apple silicon", "remote-computer-link-macos-aarch64.tar.gz"),
-    ("macOS, Intel", "remote-computer-link-macos-x86_64.tar.gz"),
-    ("Linux, x86-64", "remote-computer-link-linux-x86_64.tar.gz"),
-    ("Linux, ARM", "remote-computer-link-linux-aarch64.tar.gz"),
-];
 
 /// Every tool's name, in the order they are listed.
 pub const NAMES: [&str; 8] = ["list_computers", "add_computer", "rename_computer", "remove_computer", "permit", "forbid", "clear", "list_users"];
@@ -202,7 +181,9 @@ fn parameters<P: DeserializeOwned>(arguments: JsonObject) -> Result<P, String> {
 }
 
 /// Call the tool `name` with `arguments`.
-pub async fn call(state: &State, name: &str, arguments: JsonObject) -> Result<CallToolResult, String> {
+/// `caller` is who is calling, as the daemon attests it: whoever adds a
+/// computer is named in its requests, to be asked to remove it.
+pub async fn call(state: &State, caller: &Value, name: &str, arguments: JsonObject) -> Result<CallToolResult, String> {
     let ask = |path: &'static str, body: Value| async move { state.remote.ask(&state.client, path, &body).await };
     let answer = match name {
         "list_computers" => {
@@ -211,7 +192,7 @@ pub async fn call(state: &State, name: &str, arguments: JsonObject) -> Result<Ca
         }
         "add_computer" => {
             let add: Add = parameters(arguments)?;
-            let added = ask("add", json!({ "computer": add.name })).await?;
+            let added = ask("add", json!({ "computer": add.name, "added_by": caller })).await?;
             return Ok(CallToolResult::success(vec![ContentBlock::text(instructions(&added))]));
         }
         "rename_computer" => {
@@ -245,15 +226,23 @@ pub async fn call(state: &State, name: &str, arguments: JsonObject) -> Result<Ca
 fn instructions(added: &Value) -> String {
     let text = |member: &str| added.get(member).and_then(Value::as_str).unwrap_or_default().to_string();
     let (computer, key, address) = (text("computer"), text("key"), text("address"));
-    let downloads: Vec<String> = ASSETS.iter().map(|(system, asset)| format!("- {system}: {DOWNLOADS}/{asset}")).collect();
     format!(
-        "Added the computer {computer:?}. Its key is shown this once, so keep it now: {key}\n\n\
-         On that computer, download the link for its system and unpack it:\n{}\n\n\
-         Then start it, and keep it running for as long as the computer is to be used:\n\n\
-         remote-computer-link --url {address} --key {key}\n\n\
-         (`.\\remote-computer-link.exe` on Windows.) It prints everything its users do. Closing it ends their access. \
-         Then say who may use it with `permit`.",
-        downloads.join("\n")
+        "Added the computer {computer:?}. Its key is in the command below; whoever has it can link a computer in this one's place.
+
+         On that computer, download the link {link} for its system and unpack it:
+{downloads}
+
+         Then start it, and keep it running for as long as the computer is to be used:
+
+         {command}
+
+         (`.\remote-computer-link.exe` on Windows.) It prints everything its users do. Closing it ends their access.          To have it start by itself with the computer, set it up as a service: {setup}
+
+         Until the link connects, and whenever it is not connected, whoever Remote-Computer's `requests` reach is asked to start it.          Then say who may use the computer with `permit`.",
+        link = protocol::LINK,
+        downloads = protocol::downloads(),
+        command = protocol::command(&address, &key),
+        setup = protocol::SETUP,
     )
 }
 
@@ -286,14 +275,7 @@ mod tests {
     fn the_instructions_hold_the_key_the_address_and_every_download() {
         let text = instructions(&json!({"computer": "desk", "key": "k3y", "address": "https://x.example/a/b"}));
         assert!(text.contains("--url https://x.example/a/b --key k3y"), "{text}");
-        assert_eq!(text.matches(DOWNLOADS).count(), 6);
-    }
-
-    #[test]
-    fn the_downloads_are_the_links_own_version() {
-        let manifest = include_str!("../../Remote-Computer-Link/Cargo.toml");
-        let version = manifest.lines().find_map(|line| line.strip_prefix("version = \"")).and_then(|rest| rest.strip_suffix('"')).expect("the link's version");
-        assert_eq!(link!(), version, "the link handed out is the link's own version");
-        assert!(DOWNLOADS.ends_with(&format!("/releases/download/link-v{version}")), "{DOWNLOADS}");
+        assert_eq!(text.matches(protocol::DOWNLOADS).count(), protocol::ASSETS.len());
+        assert!(text.contains(protocol::SETUP));
     }
 }

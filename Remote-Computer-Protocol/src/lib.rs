@@ -44,6 +44,46 @@ pub const LONGEST_HOLD: f64 = 300.0;
 /// The protocol's version, said in the hello: a link of another is refused.
 pub const VERSION: u32 = 3;
 
+/// The link a release of these tools hands out: the version of
+/// `Remote-Computer-Link/Cargo.toml`, released as `link-v<it>`.
+macro_rules! link {
+    () => {
+        "1.0.0"
+    };
+}
+
+/// The link's version: [`link!`]'s.
+pub const LINK: &str = link!();
+
+/// Where the link is downloaded from: its own release, by the asset's name.
+/// Never `latest`: a release of these tools names the link it was made with.
+pub const DOWNLOADS: &str = concat!("https://github.com/divergenetwork/Remote-Computer/releases/download/link-v", link!());
+
+/// The link's downloads: each system, and its asset.
+pub const ASSETS: [(&str, &str); 6] = [
+    ("Windows, x86-64", "remote-computer-link-windows-x86_64.zip"),
+    ("Windows, ARM", "remote-computer-link-windows-aarch64.zip"),
+    ("macOS, Apple silicon", "remote-computer-link-macos-aarch64.tar.gz"),
+    ("macOS, Intel", "remote-computer-link-macos-x86_64.tar.gz"),
+    ("Linux, x86-64", "remote-computer-link-linux-x86_64.tar.gz"),
+    ("Linux, ARM", "remote-computer-link-linux-aarch64.tar.gz"),
+];
+
+/// How to set the link up, as a service that starts with the computer
+/// included, on every system.
+pub const SETUP: &str = "https://github.com/divergenetwork/Remote-Computer#setting-up-the-link";
+
+/// The link's downloads, a line each: `- <system>: <address>`.
+pub fn downloads() -> String {
+    ASSETS.iter().map(|(system, asset)| format!("- {system}: {DOWNLOADS}/{asset}")).collect::<Vec<_>>().join("
+")
+}
+
+/// The command that starts the link, for a computer's address and key.
+pub fn command(address: &str, key: &str) -> String {
+    format!("remote-computer-link --url {address} --key {key}")
+}
+
 /// A size, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Size {
@@ -405,6 +445,15 @@ mod tests {
         assert_eq!(read(json!({"action": "scroll", "scroll_direction": "down", "scroll_amount": 5})), Step::Scroll { scroll_direction: Direction::Down, scroll_amount: 5, coordinate: None, text: None });
         assert_eq!(read(json!({"action": "key", "text": "ctrl+s"})), Step::Key { text: "ctrl+s".into(), repeat: None });
         assert!(serde_json::from_value::<Step>(json!({"action": "left_click", "x": 1})).is_err(), "a stranger is refused");
+    }
+
+    #[test]
+    fn the_downloads_are_the_links_own_version() {
+        let manifest = include_str!("../../Remote-Computer-Link/Cargo.toml");
+        let version = manifest.lines().find_map(|line| line.strip_prefix("version = \"")).and_then(|rest| rest.strip_suffix('"')).expect("the link's version");
+        assert_eq!(LINK, version, "the link handed out is the link's own version");
+        assert!(DOWNLOADS.ends_with(&format!("/releases/download/link-v{version}")), "{DOWNLOADS}");
+        assert_eq!(downloads().matches(DOWNLOADS).count(), ASSETS.len());
     }
 
     #[test]
