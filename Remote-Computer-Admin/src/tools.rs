@@ -10,9 +10,18 @@ use serde_json::{Value, json};
 
 use crate::server::State;
 
-/// Where the link is downloaded from: the newest release, by the asset's
-/// name.
-const DOWNLOADS: &str = "https://github.com/divergenetwork/Remote-Computer/releases/latest/download";
+/// The link this release of the admin tool hands out: the version of
+/// `Remote-Computer-Link/Cargo.toml`, which its release tags `link-v<it>`.
+macro_rules! link {
+    () => {
+        "1.0.0"
+    };
+}
+
+/// Where the link is downloaded from: its release, `link!()`'s, by the
+/// asset's name. Never `latest`: each release of the admin tool names the
+/// link it was made with.
+const DOWNLOADS: &str = concat!("https://github.com/divergenetwork/Remote-Computer/releases/download/link-v", link!());
 
 /// The link's downloads: each system, and its asset.
 const ASSETS: [(&str, &str); 6] = [
@@ -278,5 +287,13 @@ mod tests {
         let text = instructions(&json!({"computer": "desk", "key": "k3y", "address": "https://x.example/a/b"}));
         assert!(text.contains("--url https://x.example/a/b --key k3y"), "{text}");
         assert_eq!(text.matches(DOWNLOADS).count(), 6);
+    }
+
+    #[test]
+    fn the_downloads_are_the_links_own_version() {
+        let manifest = include_str!("../../Remote-Computer-Link/Cargo.toml");
+        let version = manifest.lines().find_map(|line| line.strip_prefix("version = \"")).and_then(|rest| rest.strip_suffix('"')).expect("the link's version");
+        assert_eq!(link!(), version, "the link handed out is the link's own version");
+        assert!(DOWNLOADS.ends_with(&format!("/releases/download/link-v{version}")), "{DOWNLOADS}");
     }
 }
