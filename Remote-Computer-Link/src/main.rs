@@ -149,7 +149,13 @@ fn main() {
     };
     print::note(&format!("diverge-remote-computer-link {}: every action its users take on this computer is printed here; close this window or press Ctrl+C to end their access", env!("CARGO_PKG_VERSION")));
     // How the screen is seen and worked: see `backend`.
-    let choice = backend::choose(std::env::consts::OS, std::env::var("WAYLAND_DISPLAY").ok().as_deref(), std::env::var("XDG_SESSION_TYPE").ok().as_deref(), || portal_answers(runtime.handle()));
+    let choice = backend::choose(
+        std::env::consts::OS,
+        std::env::var("DISPLAY").ok().as_deref(),
+        std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+        || portal_answers(runtime.handle()),
+    );
     let seen = match choice {
         backend::Choice::Os(_) => screen::Backend::Os { enigo: None },
         #[cfg(target_os = "linux")]
@@ -160,6 +166,10 @@ fn main() {
             let why = backend::unsupported(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref());
             print::note(&why);
             screen::Backend::Unsupported(why)
+        }
+        backend::Choice::Headless => {
+            print::note(backend::NONE);
+            screen::Backend::Unsupported(backend::NONE.to_string())
         }
     };
     let (screen, desk) = screen::desk(seen, choice.display());

@@ -170,8 +170,10 @@ pub struct Hello {
     /// How many monitors make the desktop.
     pub monitors: u32,
     /// How the link sees the screen: `windows`, `macos`, `x11`, `wayland`,
-    /// or `unsupported` (a Wayland desktop the link cannot work yet, whose
-    /// shell still works). Absent from a link that does not say.
+    /// `unsupported` (a Wayland desktop the link cannot work yet, whose
+    /// shell still works), or `none` (a computer with no display, a
+    /// server's, whose shell alone works). Absent from a link that does not
+    /// say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
 }
