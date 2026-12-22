@@ -143,6 +143,7 @@ impl Remote {
             arguments: false,
             count: None,
             relay: None,
+            via: None,
         };
         let (mut stream, cancel) = tools::list::client::execute::execute(handle, &request).await.map_err(|error| format!("the daemon could not be asked for its tools: {error}"))?;
         let mut listed = Vec::new();
@@ -189,6 +190,7 @@ impl Remote {
             tool: reference::Tool { template, owner: reference::Owner::Template },
             head: Head { method: "POST".to_string(), path: format!("/api/admin/{path}"), headers: vec![("content-type".to_string(), "application/json".to_string()), ("content-length".to_string(), body.len().to_string())] },
             relay: None,
+            via: None,
         };
         let (mut answers, way) = api::client::execute::execute(&handle, &frame).await.map_err(|error| (true, format!("Remote-Computer could not be asked: {error}")))?;
         way.body(&body).await.map_err(|error| (true, format!("Remote-Computer could not be asked: {error}")))?;

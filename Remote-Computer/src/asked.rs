@@ -171,7 +171,7 @@ async fn look(state: &State, registered: &Request) -> Result<Duration, Failure> 
                 let gone = Arc::new(AtomicBool::new(false));
                 let flag = gone.clone();
                 tokio::spawn(async move {
-                    while let Some(Ok(Frame::Created(_) | Frame::Delivered(_) | Frame::Responded(_))) = said.next().await {}
+                    while let Some(Ok(Frame::Created(_) | Frame::Responded(_))) = said.next().await {}
                     flag.store(true, Ordering::Relaxed);
                 });
                 state.asks.inner.lock().await.held.insert(id, Held { text, cancel, gone });

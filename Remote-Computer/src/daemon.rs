@@ -77,7 +77,7 @@ impl Daemon {
     /// withdraws it. One that cannot be made on the held connection is made
     /// on a new one.
     pub async fn ask(&self, client: &Client, text: &str) -> Result<(create::client::execute::ExecuteStream, Cancel), Failure> {
-        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], respondable: false, to: create::client::request::To::All, relay: None };
+        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], respondable: false, to: create::client::request::To::All, relay: None, via: None };
         let handle = self.handle(client).await?;
         if let Ok(opened) = create::client::execute::execute(&handle, &request).await {
             return Ok(opened);
@@ -127,7 +127,7 @@ async fn users(handle: &Handle, registered: &Request) -> Result<BTreeMap<User, V
 async fn tags(handle: &Handle, user: &User) -> Result<Vec<String>, Failure> {
     match user {
         User::Agent { template, index } => {
-            let request = agents::get::client::request::Frame { agent: reference::Agent::TemplateIndex { template: template.clone(), index: *index as u64 }, relay: None };
+            let request = agents::get::client::request::Frame { agent: reference::Agent::TemplateIndex { template: template.clone(), index: *index as u64 }, relay: None, via: None };
             match agents::get::client::execute::execute(handle, &request).await {
                 Ok(agents::get::server::response::Frame::Found(agent)) => Ok(agent.tags),
                 Ok(agents::get::server::response::Frame::NotFound) => Ok(Vec::new()),
@@ -137,7 +137,7 @@ async fn tags(handle: &Handle, user: &User) -> Result<Vec<String>, Failure> {
             }
         }
         User::Account { issuer, subject } => {
-            let request = accounts::get::client::request::Frame { account: Identity { issuer: issuer.clone(), subject: subject.clone() }, relay: None };
+            let request = accounts::get::client::request::Frame { account: Identity { issuer: issuer.clone(), subject: subject.clone() }, relay: None, via: None };
             match accounts::get::client::execute::execute(handle, &request).await {
                 Ok(accounts::get::server::response::Frame::Found(account)) => Ok(account.tags),
                 Ok(accounts::get::server::response::Frame::NotFound) => Ok(Vec::new()),
@@ -151,7 +151,7 @@ async fn tags(handle: &Handle, user: &User) -> Result<Vec<String>, Failure> {
 
 /// Remote-Computer's own record.
 async fn own(handle: &Handle, registered: &Request) -> Result<tools::list::server::response::Listed, Failure> {
-    let request = tools::get::client::request::Frame { tool: register::own(registered), arguments: false, relay: None };
+    let request = tools::get::client::request::Frame { tool: register::own(registered), arguments: false, relay: None, via: None };
     match tools::get::client::execute::execute(handle, &request).await {
         Ok(tools::get::server::response::Frame::Found(found)) => Ok(found),
         Ok(tools::get::server::response::Frame::NotFound) => Err(Failure::Daemon("the daemon has no record of Remote-Computer".to_string())),

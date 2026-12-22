@@ -718,9 +718,9 @@ dependencies = [
 
 [[package]]
 name = "diverge-sdk"
-version = "1.0.7"
+version = "1.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "005dbac01148394b58d3aca42a332ae8925690141b3c77696bdfbdf82e50dbe0"
+checksum = "464782f85910e50ef0af139955de107d64619835731b8e0eac4b2756817c9cd1"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -1459,7 +1459,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -2661,7 +2661,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "remote-computer"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "axum",
  "chrono",
@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "remote-computer-admin"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "axum",
  "diverge-sdk",
