@@ -14,7 +14,7 @@ mod arguments;
 mod asked;
 mod caller;
 mod channels;
-mod daemon;
+mod civilization;
 mod desktop;
 mod failure;
 mod links;

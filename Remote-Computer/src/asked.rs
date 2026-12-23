@@ -20,7 +20,7 @@
 //! 5. **It stays true.** The computers are looked at each [`MINUTE`], and
 //!    at once when a link connects or ends and when a computer is renamed or
 //!    removed. A request whose text changed (the computer renamed, the
-//!    address moved) is made again, and so is one the daemon let go.
+//!    address moved) is made again, and so is one the civilization let go.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -28,9 +28,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use diverge_sdk::container_proxy::inside::register::request::Request;
-use diverge_sdk::daemon::client::Cancel;
-use diverge_sdk::daemon::endpoints::requests::create::server::response::Frame;
-use diverge_sdk::daemon::link::{Agent, Link, Tab, Target};
+use diverge_sdk::civilization::client::Cancel;
+use diverge_sdk::civilization::endpoints::requests::create::server::response::Frame;
+use diverge_sdk::civilization::link::{Agent, Link, Tab, Target};
 use diverge_sdk::shared::Identity;
 use futures_util::StreamExt as _;
 use remote_computer_protocol as protocol;
@@ -67,7 +67,7 @@ struct Inner {
 }
 
 /// One request standing: what it says, what withdraws it, and whether the
-/// daemon let it go.
+/// civilization let it go.
 struct Held {
     text: String,
     cancel: Cancel,
@@ -127,7 +127,7 @@ pub async fn run(state: Arc<State>) {
 async fn look(state: &State, registered: &Request) -> Result<Duration, Failure> {
     let pool = state.store.pool(&state.client).await?;
     let computers = store::unlinked(pool).await?;
-    let address = state.daemon.address(&state.client, registered).await?;
+    let address = state.civilization.address(&state.client, registered).await?;
     let now = Instant::now();
     let mut next = MINUTE;
     let mut wanted: HashMap<i64, String> = HashMap::new();
@@ -166,7 +166,7 @@ async fn look(state: &State, registered: &Request) -> Result<Duration, Failure> 
         if state.asks.inner.lock().await.held.contains_key(&id) {
             continue;
         }
-        match state.daemon.ask(&state.client, &text).await {
+        match state.civilization.ask(&state.client, &text).await {
             Ok((mut said, cancel)) => {
                 let gone = Arc::new(AtomicBool::new(false));
                 let flag = gone.clone();
@@ -183,7 +183,7 @@ async fn look(state: &State, registered: &Request) -> Result<Duration, Failure> 
 }
 
 /// Whoever added a computer, as a link names them: an agent by its log,
-/// and an account's agent by its account's, which is the log this daemon
+/// and an account's agent by its account's, which is the log this civilization
 /// keeps of it.
 fn adder(user: &User) -> Target {
     match user {
@@ -259,8 +259,8 @@ mod tests {
         unlinked.added_by = User::AccountAgent {
             issuer: "https://identity.diverge.network".into(),
             subject: "ronald.admin".into(),
-            daemon_issuer: "https://identity.diverge.network".into(),
-            daemon_subject: "ronald.daemon-b".into(),
+            civilization_issuer: "https://identity.diverge.network".into(),
+            civilization_subject: "ronald.civilization-b".into(),
             template: "9f2c".into(),
             index: 0,
         };

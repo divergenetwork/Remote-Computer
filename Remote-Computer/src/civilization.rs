@@ -1,4 +1,4 @@
-//! The daemon, as Remote-Computer reaches it: its users and their tags, and
+//! The civilization, as Remote-Computer reaches it: its users and their tags, and
 //! the address its API is exposed at, and the requests it makes.
 //!
 //! Its users are the agents that have it, as its own record lists them, and
@@ -12,11 +12,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::container_proxy::inside::register::request::Request;
-use diverge_sdk::daemon::client::Cancel;
-use diverge_sdk::daemon::endpoints::requests::create;
-use diverge_sdk::daemon::endpoints::{accounts, agents, tools};
-use diverge_sdk::daemon::reference;
-use diverge_sdk::daemon::expose::Door;
+use diverge_sdk::civilization::client::Cancel;
+use diverge_sdk::civilization::endpoints::requests::create;
+use diverge_sdk::civilization::endpoints::{accounts, agents, tools};
+use diverge_sdk::civilization::reference;
+use diverge_sdk::civilization::expose::Door;
 use diverge_sdk::wire::client::handle::Handle;
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
@@ -26,21 +26,21 @@ use crate::caller::User;
 use crate::failure::Failure;
 use crate::register;
 
-/// The connection to the daemon: dialled on first use, kept, and dialled
+/// The connection to the civilization: dialled on first use, kept, and dialled
 /// again when an ask finds it gone.
 #[derive(Default)]
-pub struct Daemon {
+pub struct Civilization {
     handle: Mutex<Option<Handle>>,
 }
 
-impl Daemon {
+impl Civilization {
     /// The handle held, or a new one dialled.
     async fn handle(&self, client: &Client) -> Result<Handle, Failure> {
         let mut held = self.handle.lock().await;
         if let Some(handle) = held.as_ref() {
             return Ok(handle.clone());
         }
-        let handle = client.daemon().await.map_err(|error| Failure::Daemon(error.to_string()))?;
+        let handle = client.civilization().await.map_err(|error| Failure::Civilization(error.to_string()))?;
         *held = Some(handle.clone());
         Ok(handle)
     }
@@ -63,7 +63,7 @@ impl Daemon {
         outcome
     }
 
-    /// One user's tags, as the daemon has them now: none for one it no
+    /// One user's tags, as the civilization has them now: none for one it no
     /// longer has.
     pub async fn tags(&self, client: &Client, user: &User) -> Result<Vec<String>, Failure> {
         let handle = self.handle(client).await?;
@@ -86,7 +86,7 @@ impl Daemon {
         }
         self.forget().await;
         let handle = self.handle(client).await?;
-        create::client::execute::execute(&handle, &request).await.map_err(|error| Failure::Daemon(error.to_string()))
+        create::client::execute::execute(&handle, &request).await.map_err(|error| Failure::Civilization(error.to_string()))
     }
 
     /// The address Remote-Computer's API is exposed at, with no trailing
@@ -124,9 +124,9 @@ async fn tags(handle: &Handle, user: &User) -> Result<Vec<String>, Failure> {
         return match accounts::agents::get::client::execute::execute(handle, &request).await {
             Ok(accounts::agents::get::server::response::Frame::Found(agent)) => Ok(agent.tags),
             Ok(accounts::agents::get::server::response::Frame::NotFound) => Ok(Vec::new()),
-            Ok(accounts::agents::get::server::response::Frame::Forbidden) => Err(Failure::Daemon("the daemon does not let Remote-Computer read that account's agent".to_string())),
-            Ok(accounts::agents::get::server::response::Frame::Error(error)) => Err(Failure::Daemon(error.0.to_string())),
-            Err(error) => Err(Failure::Daemon(error.to_string())),
+            Ok(accounts::agents::get::server::response::Frame::Forbidden) => Err(Failure::Civilization("the civilization does not let Remote-Computer read that account's agent".to_string())),
+            Ok(accounts::agents::get::server::response::Frame::Error(error)) => Err(Failure::Civilization(error.0.to_string())),
+            Err(error) => Err(Failure::Civilization(error.to_string())),
         };
     }
     let User::Agent { template, index } = user else { return Ok(Vec::new()) };
@@ -135,9 +135,9 @@ async fn tags(handle: &Handle, user: &User) -> Result<Vec<String>, Failure> {
         // An agent deleted, still held elsewhere, has no tags here.
         Ok(agents::get::server::response::Frame::Found(item)) => Ok(item.agent().map(|agent| agent.tags.clone()).unwrap_or_default()),
         Ok(agents::get::server::response::Frame::NotFound) => Ok(Vec::new()),
-        Ok(agents::get::server::response::Frame::Forbidden) => Err(Failure::Daemon("the daemon does not let Remote-Computer read that agent".to_string())),
-        Ok(agents::get::server::response::Frame::Error(error)) => Err(Failure::Daemon(error.0.to_string())),
-        Err(error) => Err(Failure::Daemon(error.to_string())),
+        Ok(agents::get::server::response::Frame::Forbidden) => Err(Failure::Civilization("the civilization does not let Remote-Computer read that agent".to_string())),
+        Ok(agents::get::server::response::Frame::Error(error)) => Err(Failure::Civilization(error.0.to_string())),
+        Err(error) => Err(Failure::Civilization(error.to_string())),
     }
 }
 
@@ -146,10 +146,10 @@ async fn own(handle: &Handle, registered: &Request) -> Result<tools::list::serve
     let request = tools::get::client::request::Frame { tool: register::own(registered), arguments: false, relay: None };
     match tools::get::client::execute::execute(handle, &request).await {
         Ok(tools::get::server::response::Frame::Found(found)) => Ok(found),
-        Ok(tools::get::server::response::Frame::NotFound) => Err(Failure::Daemon("the daemon has no record of Remote-Computer".to_string())),
-        Ok(tools::get::server::response::Frame::Forbidden) => Err(Failure::Daemon("the daemon does not let Remote-Computer read its own record".to_string())),
-        Ok(tools::get::server::response::Frame::Error(error)) => Err(Failure::Daemon(error.0.to_string())),
-        Err(error) => Err(Failure::Daemon(error.to_string())),
+        Ok(tools::get::server::response::Frame::NotFound) => Err(Failure::Civilization("the civilization has no record of Remote-Computer".to_string())),
+        Ok(tools::get::server::response::Frame::Forbidden) => Err(Failure::Civilization("the civilization does not let Remote-Computer read its own record".to_string())),
+        Ok(tools::get::server::response::Frame::Error(error)) => Err(Failure::Civilization(error.0.to_string())),
+        Err(error) => Err(Failure::Civilization(error.to_string())),
     }
 }
 
@@ -162,17 +162,17 @@ async fn held(handle: &Handle, template: &str) -> Result<Vec<accounts::agents::l
         count: None,
         relay: None,
     };
-    let (mut stream, cancel) = accounts::agents::list::client::execute::execute(handle, &request).await.map_err(|error| Failure::Daemon(error.to_string()))?;
+    let (mut stream, cancel) = accounts::agents::list::client::execute::execute(handle, &request).await.map_err(|error| Failure::Civilization(error.to_string()))?;
     let mut held = Vec::new();
     let outcome = loop {
         match stream.next().await {
             Some(Ok(Frame::Added(agent))) => held.push(agent),
             Some(Ok(Frame::Listed)) => break Ok(held),
-            Some(Ok(Frame::Forbidden)) => break Err(Failure::Daemon("the daemon does not let Remote-Computer list the agents accounts hold".to_string())),
-            Some(Ok(Frame::Error(error))) => break Err(Failure::Daemon(error.0.to_string())),
+            Some(Ok(Frame::Forbidden)) => break Err(Failure::Civilization("the civilization does not let Remote-Computer list the agents accounts hold".to_string())),
+            Some(Ok(Frame::Error(error))) => break Err(Failure::Civilization(error.0.to_string())),
             Some(Ok(Frame::Changed(_) | Frame::Removed(_))) => {}
-            Some(Err(error)) => break Err(Failure::Daemon(error.to_string())),
-            None => break Err(Failure::Daemon("the list of the agents accounts hold ended before it was whole".to_string())),
+            Some(Err(error)) => break Err(Failure::Civilization(error.to_string())),
+            None => break Err(Failure::Civilization("the list of the agents accounts hold ended before it was whole".to_string())),
         }
     };
     let _ = cancel.cancel().await;
@@ -184,7 +184,7 @@ async fn held(handle: &Handle, template: &str) -> Result<Vec<accounts::agents::l
 async fn agents(handle: &Handle) -> Result<HashMap<(String, u64), Vec<String>>, Failure> {
     use agents::list::server::response::Frame;
     let request = agents::list::client::request::Frame::default();
-    let (mut stream, cancel) = agents::list::client::execute::execute(handle, &request).await.map_err(|error| Failure::Daemon(error.to_string()))?;
+    let (mut stream, cancel) = agents::list::client::execute::execute(handle, &request).await.map_err(|error| Failure::Civilization(error.to_string()))?;
     let mut agents = HashMap::new();
     let outcome = loop {
         match stream.next().await {
@@ -193,11 +193,11 @@ async fn agents(handle: &Handle) -> Result<HashMap<(String, u64), Vec<String>>, 
                 agents.insert((agent.template, agent.index), agent.tags);
             }
             Some(Ok(Frame::Listed)) => break Ok(agents),
-            Some(Ok(Frame::Forbidden)) => break Err(Failure::Daemon("the daemon does not let Remote-Computer list its agents".to_string())),
-            Some(Ok(Frame::Error(error))) => break Err(Failure::Daemon(error.0.to_string())),
+            Some(Ok(Frame::Forbidden)) => break Err(Failure::Civilization("the civilization does not let Remote-Computer list its agents".to_string())),
+            Some(Ok(Frame::Error(error))) => break Err(Failure::Civilization(error.0.to_string())),
             Some(Ok(_)) => {}
-            Some(Err(error)) => break Err(Failure::Daemon(error.to_string())),
-            None => break Err(Failure::Daemon("the list of agents ended before it was whole".to_string())),
+            Some(Err(error)) => break Err(Failure::Civilization(error.to_string())),
+            None => break Err(Failure::Civilization("the list of agents ended before it was whole".to_string())),
         }
     };
     let _ = cancel.cancel().await;

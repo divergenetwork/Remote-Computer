@@ -16,7 +16,7 @@ use crate::tools;
 pub struct State {
     /// The proxy, from the inside.
     pub client: Client,
-    /// Remote-Computer, as reached through the daemon.
+    /// Remote-Computer, as reached through the civilization.
     pub remote: Remote,
 }
 
@@ -71,7 +71,7 @@ impl ServerHandler for Admin {
     }
 }
 
-/// Who is calling, as the daemon attests it, as Remote-Computer names its
+/// Who is calling, as the civilization attests it, as Remote-Computer names its
 /// users: an agent, by its template and index, or an account's agent, by
 /// the account and the agent. An account calling for no agent of its own,
 /// and anyone else, is refused.
@@ -81,8 +81,8 @@ fn caller(meta: &MetaObject) -> Result<serde_json::Value, String> {
         Caller::Client { identity, agent: Some(agent), .. } => Ok(serde_json::json!({ "account_agent": {
             "issuer": identity.issuer,
             "subject": identity.subject,
-            "daemon_issuer": agent.daemon_issuer,
-            "daemon_subject": agent.daemon_subject,
+            "civilization_issuer": agent.civilization_issuer,
+            "civilization_subject": agent.civilization_subject,
             "template": agent.template,
             "index": agent.index,
         } })),

@@ -4,7 +4,7 @@
 tool for [Diverge](https://github.com/divergenetwork/Diverge).
 
 Run a small program, the link, on a computer, and the agents allowed to
-use it, this daemon's and those accounts hold, get its shell and its screen: commands, screenshots,
+use it, this civilization's and those accounts hold, get its shell and its screen: commands, screenshots,
 the mouse and the keyboard. The computer needs no open port: the link
 dials out.
 

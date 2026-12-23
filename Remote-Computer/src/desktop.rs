@@ -67,8 +67,8 @@ pub struct Desktops {
 fn holder(name: &str, held: &Held) -> Failure {
     let who = match &held.user {
         User::Agent { template, index } => format!("the agent of template {template}, index {index}"),
-        User::AccountAgent { issuer, subject, daemon_subject, template, index, .. } => {
-            format!("the agent of template {template}, index {index} of the daemon {daemon_subject}, held by the account of issuer {issuer}, subject {subject}")
+        User::AccountAgent { issuer, subject, civilization_subject, template, index, .. } => {
+            format!("the agent of template {template}, index {index} of the civilization {civilization_subject}, held by the account of issuer {issuer}, subject {subject}")
         }
     };
     let left = if held.using > 0 {
@@ -336,12 +336,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_wait_that_runs_out_says_who_holds_it() {
         let desktops = Desktops::default();
-        let held = User::AccountAgent { issuer: "https://i".into(), subject: "ronald.daemon-b".into(), daemon_issuer: "https://i".into(), daemon_subject: "ronald.daemon-b".into(), template: "9f2c".into(), index: 4 };
+        let held = User::AccountAgent { issuer: "https://i".into(), subject: "ronald.civilization-b".into(), civilization_issuer: "https://i".into(), civilization_subject: "ronald.civilization-b".into(), template: "9f2c".into(), index: 4 };
         desktops.acquire(1, "desk", &held, Duration::ZERO).await.expect("acquired");
         let refused = said(desktops.acquire(1, "desk", &agent(1), Duration::from_secs(30)).await.expect_err("held"));
-        assert!(refused.contains("template 9f2c, index 4 of the daemon ronald.daemon-b") && refused.contains("9 minutes 30 seconds"), "{refused}");
+        assert!(refused.contains("template 9f2c, index 4 of the civilization ronald.civilization-b") && refused.contains("9 minutes 30 seconds"), "{refused}");
         // Another agent of the same account is a user of its own, and waits as any other does.
-        let sibling = User::AccountAgent { issuer: "https://i".into(), subject: "ronald.daemon-b".into(), daemon_issuer: "https://i".into(), daemon_subject: "ronald.daemon-b".into(), template: "9f2c".into(), index: 5 };
+        let sibling = User::AccountAgent { issuer: "https://i".into(), subject: "ronald.civilization-b".into(), civilization_issuer: "https://i".into(), civilization_subject: "ronald.civilization-b".into(), template: "9f2c".into(), index: 5 };
         assert!(desktops.acquire(1, "desk", &sibling, Duration::ZERO).await.is_err());
     }
 }

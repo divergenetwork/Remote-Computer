@@ -12,14 +12,14 @@
 //!    changes nothing.
 //! 3. **The tool found is kept**, and found again when asking it finds it
 //!    gone.
-//! 4. **Each ask is one `POST`** beneath `/api/admin`, through the daemon,
+//! 4. **Each ask is one `POST`** beneath `/api/admin`, through the civilization,
 //!    with a JSON body; Remote-Computer answers JSON, `{"error": …}` on a
 //!    failure.
 
 use diverge_sdk::container_proxy::inside::{self, Client};
-use diverge_sdk::daemon::endpoints::tools;
-use diverge_sdk::daemon::endpoints::tools::api;
-use diverge_sdk::daemon::{key, reference};
+use diverge_sdk::civilization::endpoints::tools;
+use diverge_sdk::civilization::endpoints::tools::api;
+use diverge_sdk::civilization::{key, reference};
 use diverge_sdk::shared::containers::api::request::Head;
 use diverge_sdk::shared::containers::info::Scope;
 use diverge_sdk::wire::client::handle::Handle;
@@ -50,7 +50,7 @@ const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.o
 /// The most an answer may be, in bytes.
 const ANSWER: usize = 4 * 1024 * 1024;
 
-/// The daemon, the compartment, the digest trusted, and Remote-Computer
+/// The civilization, the compartment, the digest trusted, and Remote-Computer
 /// once found.
 #[derive(Default)]
 pub struct Remote {
@@ -74,7 +74,7 @@ impl Remote {
         if let Some(handle) = held.as_ref() {
             return Ok(handle.clone());
         }
-        let handle = client.daemon().await.map_err(|error| format!("the daemon could not be reached: {error}"))?;
+        let handle = client.civilization().await.map_err(|error| format!("the civilization could not be reached: {error}"))?;
         *held = Some(handle.clone());
         Ok(handle)
     }
@@ -145,16 +145,16 @@ impl Remote {
             relay: None,
             
         };
-        let (mut stream, cancel) = tools::list::client::execute::execute(handle, &request).await.map_err(|error| format!("the daemon could not be asked for its tools: {error}"))?;
+        let (mut stream, cancel) = tools::list::client::execute::execute(handle, &request).await.map_err(|error| format!("the civilization could not be asked for its tools: {error}"))?;
         let mut listed = Vec::new();
         let outcome = loop {
             match stream.next().await {
                 Some(Ok(tools::list::server::response::Frame::Added(tool))) => listed.push(tool),
                 Some(Ok(tools::list::server::response::Frame::Listed)) => break Ok(()),
-                Some(Ok(tools::list::server::response::Frame::Forbidden)) => break Err("the daemon does not let Remote-Computer-Admin list the tools".to_string()),
-                Some(Ok(tools::list::server::response::Frame::Error(error))) => break Err(format!("the daemon: {}", error.0)),
+                Some(Ok(tools::list::server::response::Frame::Forbidden)) => break Err("the civilization does not let Remote-Computer-Admin list the tools".to_string()),
+                Some(Ok(tools::list::server::response::Frame::Error(error))) => break Err(format!("the civilization: {}", error.0)),
                 Some(Ok(_)) => {}
-                Some(Err(error)) => break Err(format!("the daemon: {error}")),
+                Some(Err(error)) => break Err(format!("the civilization: {error}")),
                 None => break Err("the list of tools ended before it was whole".to_string()),
             }
         };
@@ -206,9 +206,9 @@ impl Remote {
                     answer.extend_from_slice(&bytes);
                 }
                 Some(Ok(api::server::response::Frame::NotFound)) => return Err((true, "Remote-Computer is no longer running: give it to an agent again".to_string())),
-                Some(Ok(api::server::response::Frame::Forbidden)) => return Err((false, "the daemon does not let Remote-Computer-Admin reach Remote-Computer".to_string())),
+                Some(Ok(api::server::response::Frame::Forbidden)) => return Err((false, "the civilization does not let Remote-Computer-Admin reach Remote-Computer".to_string())),
                 Some(Ok(api::server::response::Frame::NoApi)) => return Err((true, "the tool found has no API, so it is no Remote-Computer".to_string())),
-                Some(Ok(api::server::response::Frame::Error(error))) => return Err((true, format!("the daemon could not reach Remote-Computer: {}", error.0))),
+                Some(Ok(api::server::response::Frame::Error(error))) => return Err((true, format!("the civilization could not reach Remote-Computer: {}", error.0))),
                 Some(Err(error)) => return Err((true, format!("Remote-Computer's answer was cut short: {error}"))),
                 None => break,
             }

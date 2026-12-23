@@ -17,7 +17,7 @@ path = "src/main.rs"
 # What the tool and the links say to each other.
 remote-computer-protocol = { workspace = true }
 # The container's contract with the proxy beside it: registration, the
-# daemon, Postgres, and the caller the daemon attests on every call.
+# civilization, Postgres, and the caller the civilization attests on every call.
 diverge-sdk = { workspace = true }
 # The program's door: `/register`, the MCP server at `/mcp`, and the API,
 # the links' WebSocket among it.

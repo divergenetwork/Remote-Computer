@@ -10,7 +10,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use crate::asked::Asks;
 use crate::caller;
 use crate::channels::Channels;
-use crate::daemon::Daemon;
+use crate::civilization::Civilization;
 use crate::desktop::Desktops;
 use crate::links::Links;
 use crate::store::Store;
@@ -23,8 +23,8 @@ pub struct State {
     pub client: Client,
     /// The template compartment, as its owner.
     pub store: Store,
-    /// The daemon.
-    pub daemon: Daemon,
+    /// The civilization.
+    pub civilization: Civilization,
     /// The computers linked now.
     pub links: Links,
     /// Each computer's desktop lock.

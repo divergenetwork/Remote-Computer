@@ -6,7 +6,7 @@
 //!    forbids. Each rule names who it is for: every agent, every account
 //!    agent, the agents with a tag, the account agents with a tag, one
 //!    agent, one account agent, or every agent one account holds. "Every"
-//!    is for the permit list alone. An agent is one of this daemon's that
+//!    is for the permit list alone. An agent is one of this civilization's that
 //!    has Remote-Computer; an account agent is one an account holds here
 //!    with Remote-Computer attached.
 //! 2. **The forbid list is applied first**: a user any of its rules names
@@ -14,7 +14,7 @@
 //! 3. **Otherwise a user may use the computer** when any rule of its allow
 //!    list names them. With no rule naming them, they may not.
 //! 4. **A tag is the agent's own**, or the account agent's own, as the
-//!    daemon has it when the rules are applied: an account's own tags are
+//!    civilization has it when the rules are applied: an account's own tags are
 //!    not its agents'.
 
 use serde::{Deserialize, Serialize};
@@ -63,9 +63,9 @@ pub enum Who {
     /// One agent, by its template and its index.
     Agent { template: String, index: i64 },
     /// One account agent: the account, by its identity, and the agent, by
-    /// the identity of the daemon it is of, and its template and index
+    /// the identity of the civilization it is of, and its template and index
     /// there.
-    AccountAgent { issuer: String, subject: String, daemon_issuer: String, daemon_subject: String, template: String, index: i64 },
+    AccountAgent { issuer: String, subject: String, civilization_issuer: String, civilization_subject: String, template: String, index: i64 },
     /// Every agent one account holds, by the account's identity.
     AccountAgentsOf { issuer: String, subject: String },
 }
@@ -75,11 +75,11 @@ impl Who {
     pub fn user(&self) -> Option<User> {
         match self {
             Who::Agent { template, index } => Some(User::Agent { template: template.clone(), index: *index }),
-            Who::AccountAgent { issuer, subject, daemon_issuer, daemon_subject, template, index } => Some(User::AccountAgent {
+            Who::AccountAgent { issuer, subject, civilization_issuer, civilization_subject, template, index } => Some(User::AccountAgent {
                 issuer: issuer.clone(),
                 subject: subject.clone(),
-                daemon_issuer: daemon_issuer.clone(),
-                daemon_subject: daemon_subject.clone(),
+                civilization_issuer: civilization_issuer.clone(),
+                civilization_subject: civilization_subject.clone(),
                 template: template.clone(),
                 index: *index,
             }),
@@ -118,7 +118,7 @@ impl Who {
 pub type Rules = Vec<(List, Who)>;
 
 /// Whether applying `rules` to `user` needs `user`'s tags (rule 4): asked
-/// first, so the daemon is asked for them only when they matter.
+/// first, so the civilization is asked for them only when they matter.
 pub fn needs_tags(rules: &Rules, user: &User) -> bool {
     rules.iter().any(|(_, who)| who.by_tag(user))
 }
@@ -141,7 +141,7 @@ mod tests {
     }
 
     fn held(subject: &str, index: i64) -> User {
-        User::AccountAgent { issuer: "i".into(), subject: subject.into(), daemon_issuer: "i".into(), daemon_subject: "d".into(), template: "t".into(), index }
+        User::AccountAgent { issuer: "i".into(), subject: subject.into(), civilization_issuer: "i".into(), civilization_subject: "d".into(), template: "t".into(), index }
     }
 
     #[test]
@@ -153,8 +153,8 @@ mod tests {
             (Who::AccountAgentsTagged("ops".into()), json!({"account_agents_tagged": "ops"})),
             (Who::Agent { template: "t".into(), index: 2 }, json!({"agent": {"template": "t", "index": 2}})),
             (
-                Who::AccountAgent { issuer: "i".into(), subject: "s".into(), daemon_issuer: "di".into(), daemon_subject: "ds".into(), template: "t".into(), index: 2 },
-                json!({"account_agent": {"issuer": "i", "subject": "s", "daemon_issuer": "di", "daemon_subject": "ds", "template": "t", "index": 2}}),
+                Who::AccountAgent { issuer: "i".into(), subject: "s".into(), civilization_issuer: "di".into(), civilization_subject: "ds".into(), template: "t".into(), index: 2 },
+                json!({"account_agent": {"issuer": "i", "subject": "s", "civilization_issuer": "di", "civilization_subject": "ds", "template": "t", "index": 2}}),
             ),
             (Who::AccountAgentsOf { issuer: "i".into(), subject: "s".into() }, json!({"account_agents_of": {"issuer": "i", "subject": "s"}})),
         ] {
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn an_accounts_agents_one_by_one_or_all_together() {
-        let rules = vec![(List::Permit, Who::AccountAgentsOf { issuer: "i".into(), subject: "s".into() }), (List::Forbid, Who::AccountAgent { issuer: "i".into(), subject: "s".into(), daemon_issuer: "i".into(), daemon_subject: "d".into(), template: "t".into(), index: 1 })];
+        let rules = vec![(List::Permit, Who::AccountAgentsOf { issuer: "i".into(), subject: "s".into() }), (List::Forbid, Who::AccountAgent { issuer: "i".into(), subject: "s".into(), civilization_issuer: "i".into(), civilization_subject: "d".into(), template: "t".into(), index: 1 })];
         assert!(may(&rules, &held("s", 0), &[]));
         assert!(!may(&rules, &held("s", 1), &[]), "the forbid list wins");
         assert!(!may(&rules, &held("other", 0), &[]), "another account's agent");

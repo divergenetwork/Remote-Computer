@@ -290,7 +290,7 @@ async fn usable(state: &State, pool: &sqlx::PgPool, user: &User, name: &str) -> 
         return Err(refusal());
     };
     let rules = store::rules_of(pool, found.id).await?;
-    let tags = if rules::needs_tags(&rules, user) { state.daemon.tags(&state.client, user).await? } else { Vec::new() };
+    let tags = if rules::needs_tags(&rules, user) { state.civilization.tags(&state.client, user).await? } else { Vec::new() };
     if rules::may(&rules, user, &tags) { Ok(found.id) } else { Err(refusal()) }
 }
 
@@ -299,7 +299,7 @@ async fn list_computers(state: &State, user: &User, asked: ListComputers) -> Res
     let count = paging::count(asked.count)?;
     let pool = state.store.pool(&state.client).await?;
     let mut rules = store::rules(pool).await?;
-    let tags = if rules.values().any(|rules| rules::needs_tags(rules, user)) { state.daemon.tags(&state.client, user).await? } else { Vec::new() };
+    let tags = if rules.values().any(|rules| rules::needs_tags(rules, user)) { state.civilization.tags(&state.client, user).await? } else { Vec::new() };
     let mut usable: Vec<store::Computer> = store::computers(pool).await?.into_iter().filter(|computer| rules::may(&rules.remove(&computer.id).unwrap_or_default(), user, &tags)).collect();
     if usable.is_empty() {
         return Err(refused!("there is no computer you may use: an administrator of Remote-Computer allows you one"));

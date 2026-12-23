@@ -17,7 +17,7 @@ path = "src/main.rs"
 # The link a release hands out, and how it is started.
 remote-computer-protocol = { workspace = true }
 # The container's contract with the proxy beside it: registration, and the
-# daemon, through which Remote-Computer is found and asked.
+# civilization, through which Remote-Computer is found and asked.
 diverge-sdk = { workspace = true }
 # The program's door: `/register`, and the MCP server at `/mcp`.
 axum = { workspace = true }

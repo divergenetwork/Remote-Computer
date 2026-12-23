@@ -19,7 +19,7 @@
 # Remote-Computer-Admin
 
 Adds computers to Remote-Computer, hands out the program each computer runs, and says which agents may
-use which computer: this daemon's agents, and the agents accounts hold. Whoever has this tool runs every
+use which computer: this civilization's agents, and the agents accounts hold. Whoever has this tool runs every
 computer: give it only to an agent you trust with that, or keep it for an agent your own account holds.
 
 ## Before you start

@@ -1,5 +1,5 @@
 //! `POST /register`: the registration, once, and what Remote-Computer asks
-//! of the daemon.
+//! of the civilization.
 
 use std::sync::OnceLock;
 
@@ -7,7 +7,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::container_proxy::inside::register::response::Response;
-use diverge_sdk::daemon::{key, reference};
+use diverge_sdk::civilization::{key, reference};
 use diverge_sdk::shared::containers::request::Which;
 use diverge_sdk::shared::permission::{Grant, Reach, accounts, agents, tools};
 use serde_json::{Value, json};
@@ -22,13 +22,13 @@ pub fn registered() -> Option<&'static Request> {
     REGISTERED.get()
 }
 
-/// Remote-Computer itself, as the daemon names it: its template's, and
+/// Remote-Computer itself, as the civilization names it: its template's, and
 /// nobody's in particular.
 pub fn own(registered: &Request) -> reference::Tool {
     reference::Tool { template: registered.template.clone(), owner: reference::Owner::Template }
 }
 
-/// What Remote-Computer asks of the daemon: its own record, for the agents
+/// What Remote-Computer asks of the civilization: its own record, for the agents
 /// that have it and the address its API is exposed at; the agents that
 /// have it, for their tags; the agents accounts hold, for those with it
 /// attached and their tags; and to make requests of whom `requests`

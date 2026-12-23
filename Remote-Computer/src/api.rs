@@ -10,7 +10,7 @@
 //! 2. **A link is pinged** every [`PING`], and one heard nothing from for
 //!    [`SILENCE`] is closed.
 //! 3. **`POST /api/admin/...`** is the admin tool's alone: the caller the
-//!    daemon attests must be a tool whose image is the Remote-Computer-Admin
+//!    civilization attests must be a tool whose image is the Remote-Computer-Admin
 //!    trusted ([`trust`](crate::trust)); anything else is `403`. Each takes and answers JSON; a failure is `{"error": …}`.
 
 use std::sync::Arc;
@@ -66,7 +66,7 @@ fn failed(failure: Failure) -> Response {
         Failure::Caller(_) => StatusCode::FORBIDDEN,
         Failure::Refused(_) | Failure::Parameters(_) => StatusCode::BAD_REQUEST,
         Failure::Offline(_) => StatusCode::CONFLICT,
-        Failure::Unregistered | Failure::Daemon(_) | Failure::Store(_) => StatusCode::SERVICE_UNAVAILABLE,
+        Failure::Unregistered | Failure::Civilization(_) | Failure::Store(_) => StatusCode::SERVICE_UNAVAILABLE,
     };
     (status, Json(json!({ "error": failure.to_string() }))).into_response()
 }
@@ -231,7 +231,7 @@ async fn add(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): 
             admitted(&headers)?;
             let registered = register::registered().ok_or(Failure::Unregistered)?;
             let pool = state.store.pool(&state.client).await?;
-            let Some(address) = state.daemon.address(&state.client, registered).await? else {
+            let Some(address) = state.civilization.address(&state.client, registered).await? else {
                 return Err(refused!(
                     "Remote-Computer's API is not exposed, so no computer could link to it: create its template with an `expose` of its `api` door, on a provider that exposes"
                 ));
@@ -294,7 +294,7 @@ async fn unseated(state: &State, name: &str) -> Result<(), Failure> {
         return Ok(());
     };
     let rules = store::rules_of(pool, computer.id).await?;
-    let tags = if rules::needs_tags(&rules, &holder) { state.daemon.tags(&state.client, &holder).await? } else { Vec::new() };
+    let tags = if rules::needs_tags(&rules, &holder) { state.civilization.tags(&state.client, &holder).await? } else { Vec::new() };
     if !rules::may(&rules, &holder, &tags) {
         state.desktops.evict(computer.id, &holder);
     }
@@ -318,7 +318,7 @@ async fn permit(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body
             admitted(&headers)?;
             let registered = register::registered().ok_or(Failure::Unregistered)?;
             if let Some(user) = body.who.user()
-                && !state.daemon.users(&state.client, registered).await?.contains_key(&user)
+                && !state.civilization.users(&state.client, registered).await?.contains_key(&user)
             {
                 return Err(refused!(
                     "{user} is not one of Remote-Computer's users: give the agent Remote-Computer, or attach Remote-Computer to the account's agent, first"
@@ -382,7 +382,7 @@ async fn users(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(asked
             let pool = state.store.pool(&state.client).await?;
             let (computers, rules) = (store::computers(pool).await?, store::rules(pool).await?);
             let mut listed = Vec::new();
-            let users: Vec<(User, Vec<String>)> = state.daemon.users(&state.client, registered).await?.into_iter().collect();
+            let users: Vec<(User, Vec<String>)> = state.civilization.users(&state.client, registered).await?.into_iter().collect();
             let page = paging::page(users, |(user, _)| user.clone(), asked.after.as_ref(), asked.before.as_ref(), count);
             for (user, tags) in page.items {
                 let usable: Vec<&str> = computers.iter().filter(|computer| rules.get(&computer.id).is_some_and(|rules| rules::may(rules, &user, &tags))).map(|computer| computer.name.as_str()).collect();

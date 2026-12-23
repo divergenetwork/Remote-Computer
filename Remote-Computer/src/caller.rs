@@ -1,4 +1,4 @@
-//! Who is calling, as the daemon attests it, and never as a request says of
+//! Who is calling, as the civilization attests it, and never as a request says of
 //! itself: a user (an agent, or an account's agent) on an MCP call, and the
 //! admin tool on an admin request.
 
@@ -12,18 +12,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::failure::Failure;
 
-/// A user of Remote-Computer: an agent of this daemon's that has it, or an
+/// A user of Remote-Computer: an agent of this civilization's that has it, or an
 /// agent an account holds here with it attached. Each is a user of its own:
 /// two agents of one account are two users.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum User {
-    /// An agent of this daemon's, by its template and its index.
+    /// An agent of this civilization's, by its template and its index.
     Agent { template: String, index: i64 },
     /// An agent an account holds: the account, by its identity, and the
-    /// agent, by the identity of the daemon it is of, and its template and
+    /// agent, by the identity of the civilization it is of, and its template and
     /// index there.
-    AccountAgent { issuer: String, subject: String, daemon_issuer: String, daemon_subject: String, template: String, index: i64 },
+    AccountAgent { issuer: String, subject: String, civilization_issuer: String, civilization_subject: String, template: String, index: i64 },
 }
 
 impl User {
@@ -38,8 +38,8 @@ impl User {
         User::AccountAgent {
             issuer: account.issuer,
             subject: account.subject,
-            daemon_issuer: agent.daemon_issuer,
-            daemon_subject: agent.daemon_subject,
+            civilization_issuer: agent.civilization_issuer,
+            civilization_subject: agent.civilization_subject,
             template: agent.template,
             index: agent.index as i64,
         }
@@ -49,9 +49,9 @@ impl User {
     pub fn held(&self) -> Option<(Identity, AccountAgent)> {
         match self {
             User::Agent { .. } => None,
-            User::AccountAgent { issuer, subject, daemon_issuer, daemon_subject, template, index } => Some((
+            User::AccountAgent { issuer, subject, civilization_issuer, civilization_subject, template, index } => Some((
                 Identity { issuer: issuer.clone(), subject: subject.clone() },
-                AccountAgent { daemon_issuer: daemon_issuer.clone(), daemon_subject: daemon_subject.clone(), template: template.clone(), index: u64::try_from(*index).unwrap_or_default() },
+                AccountAgent { civilization_issuer: civilization_issuer.clone(), civilization_subject: civilization_subject.clone(), template: template.clone(), index: u64::try_from(*index).unwrap_or_default() },
             )),
         }
     }
@@ -61,8 +61,8 @@ impl fmt::Display for User {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             User::Agent { template, index } => write!(f, "agent {template}#{index}"),
-            User::AccountAgent { issuer, subject, daemon_issuer, daemon_subject, template, index } => {
-                write!(f, "agent {template}#{index} of daemon {daemon_subject} at {daemon_issuer}, held by account {subject} at {issuer}")
+            User::AccountAgent { issuer, subject, civilization_issuer, civilization_subject, template, index } => {
+                write!(f, "agent {template}#{index} of civilization {civilization_subject} at {civilization_issuer}, held by account {subject} at {issuer}")
             }
         }
     }
@@ -84,7 +84,7 @@ pub fn user(meta: &MetaObject) -> Result<User, Failure> {
 }
 
 /// The tool an API request is from, with its image, by the `diverge.network`
-/// header the daemon sets on it: an admin request must come from one (rule
+/// header the civilization sets on it: an admin request must come from one (rule
 /// 1 of [`admin`](crate::admin)). Anything else is refused.
 pub fn tool(headers: &HeaderMap) -> Result<Tool, Failure> {
     let value = headers.get(diverge_sdk::shared::mcp::KEY).ok_or_else(|| Failure::Caller("the request has no caller".to_string()))?;
@@ -105,8 +105,8 @@ mod tests {
         User::AccountAgent {
             issuer: "https://identity.diverge.network".into(),
             subject: subject.into(),
-            daemon_issuer: "https://identity.diverge.network".into(),
-            daemon_subject: "ronald.daemon-b".into(),
+            civilization_issuer: "https://identity.diverge.network".into(),
+            civilization_subject: "ronald.civilization-b".into(),
             template: "9f2c".into(),
             index,
         }
@@ -118,9 +118,9 @@ mod tests {
         assert_eq!(agent.named(), "agent 9f2c#1");
         assert_ne!(agent.named(), User::Agent { template: "9f2c".into(), index: 2 }.named());
         // Two agents of one account are two users, and neither is a local agent of the same template and index.
-        assert_ne!(held("ronald.daemon-b", 1).named(), held("ronald.daemon-b", 2).named());
-        assert_ne!(held("ronald.daemon-b", 1).named(), held("ronald.daemon-c", 1).named());
-        assert_ne!(held("ronald.daemon-b", 1).named(), agent.named());
+        assert_ne!(held("ronald.civilization-b", 1).named(), held("ronald.civilization-b", 2).named());
+        assert_ne!(held("ronald.civilization-b", 1).named(), held("ronald.civilization-c", 1).named());
+        assert_ne!(held("ronald.civilization-b", 1).named(), agent.named());
     }
 
     fn stamped(caller: serde_json::Value) -> Result<User, Failure> {
@@ -131,13 +131,13 @@ mod tests {
 
     #[test]
     fn an_account_uses_it_only_as_one_of_its_agents() {
-        let identity = json!({ "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-b" });
-        let agent = json!({ "daemon_issuer": "https://identity.diverge.network", "daemon_subject": "ronald.daemon-b", "template": "9f2c", "index": 1 });
-        assert_eq!(stamped(json!({ "kind": "client", "identity": identity, "scope": "s", "agent": agent })).ok(), Some(held("ronald.daemon-b", 1)));
+        let identity = json!({ "issuer": "https://identity.diverge.network", "subject": "ronald.civilization-b" });
+        let agent = json!({ "civilization_issuer": "https://identity.diverge.network", "civilization_subject": "ronald.civilization-b", "template": "9f2c", "index": 1 });
+        assert_eq!(stamped(json!({ "kind": "client", "identity": identity, "scope": "s", "agent": agent })).ok(), Some(held("ronald.civilization-b", 1)));
         assert!(matches!(stamped(json!({ "kind": "client", "identity": identity, "scope": "s" })), Err(Failure::Caller(_))));
         assert!(matches!(stamped(json!({ "kind": "public", "scope": "s" })), Err(Failure::Caller(_))));
-        let (account, agent) = held("ronald.daemon-b", 1).held().expect("an account's agent");
-        assert_eq!((account.subject.as_str(), agent.template.as_str(), agent.index), ("ronald.daemon-b", "9f2c", 1));
+        let (account, agent) = held("ronald.civilization-b", 1).held().expect("an account's agent");
+        assert_eq!((account.subject.as_str(), agent.template.as_str(), agent.index), ("ronald.civilization-b", "9f2c", 1));
     }
 
     fn headed(value: &str) -> Result<Tool, Failure> {

@@ -64,9 +64,9 @@ pub enum User {
     /// An agent, by its template and its index.
     Agent { template: String, index: i64 },
     /// An agent an account holds: the account, by its identity, and the
-    /// agent, by the identity of the daemon it is of, and its template and
+    /// agent, by the identity of the civilization it is of, and its template and
     /// index there.
-    AccountAgent { issuer: String, subject: String, daemon_issuer: String, daemon_subject: String, template: String, index: i64 },
+    AccountAgent { issuer: String, subject: String, civilization_issuer: String, civilization_subject: String, template: String, index: i64 },
 }
 
 /// A page of the users.
@@ -102,7 +102,7 @@ pub enum Permitted {
     /// One agent, by its template and its index, as `list_users` names it.
     Agent { template: String, index: i64 },
     /// One account agent, as `list_users` names it.
-    AccountAgent { issuer: String, subject: String, daemon_issuer: String, daemon_subject: String, template: String, index: i64 },
+    AccountAgent { issuer: String, subject: String, civilization_issuer: String, civilization_subject: String, template: String, index: i64 },
     /// Every agent one account holds, by the account's identity.
     AccountAgentsOf { issuer: String, subject: String },
 }
@@ -118,7 +118,7 @@ pub enum Forbidden {
     /// One agent, by its template and its index, as `list_users` names it.
     Agent { template: String, index: i64 },
     /// One account agent, as `list_users` names it.
-    AccountAgent { issuer: String, subject: String, daemon_issuer: String, daemon_subject: String, template: String, index: i64 },
+    AccountAgent { issuer: String, subject: String, civilization_issuer: String, civilization_subject: String, template: String, index: i64 },
     /// Every agent one account holds, by the account's identity.
     AccountAgentsOf { issuer: String, subject: String },
 }
@@ -189,7 +189,7 @@ fn parameters<P: DeserializeOwned>(arguments: JsonObject) -> Result<P, String> {
 }
 
 /// Call the tool `name` with `arguments`.
-/// `caller` is who is calling, as the daemon attests it: whoever adds a
+/// `caller` is who is calling, as the civilization attests it: whoever adds a
 /// computer is named in its requests, to be asked to remove it.
 pub async fn call(state: &State, caller: &Value, name: &str, arguments: JsonObject) -> Result<CallToolResult, String> {
     let ask = |path: &'static str, body: Value| async move { state.remote.ask(&state.client, path, &body).await };
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn a_rule_is_written_as_remote_computer_reads_it() {
-        let account_agent = json!({"account_agent": {"issuer": "i", "subject": "s", "daemon_issuer": "di", "daemon_subject": "ds", "template": "t", "index": 2}});
+        let account_agent = json!({"account_agent": {"issuer": "i", "subject": "s", "civilization_issuer": "di", "civilization_subject": "ds", "template": "t", "index": 2}});
         for written in [json!("all_agents"), json!("all_account_agents"), json!({"agents_tagged": "team"}), json!({"account_agents_tagged": "ops"}), json!({"agent": {"template": "t", "index": 2}}), account_agent, json!({"account_agents_of": {"issuer": "i", "subject": "s"}})] {
             let who: Permitted = serde_json::from_value(written.clone()).expect("a rule");
             assert_eq!(serde_json::to_value(&who).expect("written"), written);

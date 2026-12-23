@@ -1,5 +1,5 @@
 //! `POST /register`: the registration, once, and what the tool asks of the
-//! daemon.
+//! civilization.
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::Arguments;
 
-/// What the admin tool asks of the daemon: to find Remote-Computer among
+/// What the admin tool asks of the civilization: to find Remote-Computer among
 /// the tools, and to call its API.
 fn permissions() -> Vec<Grant> {
     vec![Grant::Tools(tools::Permission::Over { actions: vec![tools::Over::List, tools::Over::Api], within: tools::Within::Any })]
