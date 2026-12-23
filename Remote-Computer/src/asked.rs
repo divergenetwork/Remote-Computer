@@ -182,11 +182,13 @@ async fn look(state: &State, registered: &Request) -> Result<Duration, Failure> 
     Ok(next)
 }
 
-/// Whoever added a computer, as a link names them.
+/// Whoever added a computer, as a link names them: an agent by its log,
+/// and an account's agent by its account's, which is the log this daemon
+/// keeps of it.
 fn adder(user: &User) -> Target {
     match user {
         User::Agent { template, index } => Target::Agent(Agent { template: template.clone(), index: u64::try_from(*index).unwrap_or_default() }),
-        User::Account { issuer, subject } => Target::Account(Identity { issuer: issuer.clone(), subject: subject.clone() }),
+        User::AccountAgent { issuer, subject, .. } => Target::Account(Identity { issuer: issuer.clone(), subject: subject.clone() }),
     }
 }
 
@@ -252,9 +254,16 @@ mod tests {
     }
 
     #[test]
-    fn an_account_that_added_it_is_linked_by_its_log() {
+    fn an_account_agent_that_added_it_is_linked_by_its_accounts_log() {
         let mut unlinked = computer(None);
-        unlinked.added_by = User::Account { issuer: "https://identity.diverge.network".into(), subject: "ronald.admin".into() };
+        unlinked.added_by = User::AccountAgent {
+            issuer: "https://identity.diverge.network".into(),
+            subject: "ronald.admin".into(),
+            daemon_issuer: "https://identity.diverge.network".into(),
+            daemon_subject: "ronald.daemon-b".into(),
+            template: "9f2c".into(),
+            index: 0,
+        };
         assert!(text(&unlinked, "https://x.example").contains("diverge://accounts/https%3A%2F%2Fidentity.diverge.network/ronald.admin/logs"));
     }
 }

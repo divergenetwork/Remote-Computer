@@ -240,8 +240,8 @@ pub async fn remove(pool: &PgPool, name: &str) -> Result<i64, Failure> {
 /// the other list where it is there: rule 3. A rule already in the list
 /// stays as it is.
 pub async fn add_rule(pool: &PgPool, name: &str, list: List, who: &Who) -> Result<(), Failure> {
-    if list == List::Forbid && matches!(who, Who::AllAgents | Who::AllAccounts) {
-        return Err(refused!("forbid takes tags, agents and accounts: to let no agent or no account use {name:?}, leave them out of its permit list"));
+    if list == List::Forbid && who.everyone() {
+        return Err(refused!("forbid takes tags, agents, account agents and accounts' agents: to let no agent or no account agent use {name:?}, leave them out of its permit list"));
     }
     let id = named(pool, name).await?;
     let mut transaction = pool.begin().await?;

@@ -16,7 +16,6 @@ mod caller;
 mod channels;
 mod daemon;
 mod desktop;
-mod eligible;
 mod failure;
 mod links;
 mod paging;

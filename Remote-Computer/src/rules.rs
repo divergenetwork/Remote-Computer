@@ -3,15 +3,19 @@
 //! The rules:
 //!
 //! 1. **A computer has two lists of rules**, one that permits and one that
-//!    forbids. Each rule names who it is for: every agent, every account,
-//!    the agents with a tag, the accounts with a tag, one agent, or one
-//!    account. "Every" is for the permit list alone.
+//!    forbids. Each rule names who it is for: every agent, every account
+//!    agent, the agents with a tag, the account agents with a tag, one
+//!    agent, one account agent, or every agent one account holds. "Every"
+//!    is for the permit list alone. An agent is one of this daemon's that
+//!    has Remote-Computer; an account agent is one an account holds here
+//!    with Remote-Computer attached.
 //! 2. **The forbid list is applied first**: a user any of its rules names
 //!    may not use the computer, whatever the permit list says.
 //! 3. **Otherwise a user may use the computer** when any rule of its allow
 //!    list names them. With no rule naming them, they may not.
-//! 4. **A tag is the agent's or the account's own**, as the daemon has it
-//!    when the rules are applied.
+//! 4. **A tag is the agent's own**, or the account agent's own, as the
+//!    daemon has it when the rules are applied: an account's own tags are
+//!    not its agents'.
 
 use serde::{Deserialize, Serialize};
 
@@ -50,16 +54,20 @@ impl List {
 pub enum Who {
     /// Every agent.
     AllAgents,
-    /// Every account.
-    AllAccounts,
+    /// Every account agent.
+    AllAccountAgents,
     /// The agents with this tag.
     AgentsTagged(String),
-    /// The accounts with this tag.
-    AccountsTagged(String),
+    /// The account agents with this tag.
+    AccountAgentsTagged(String),
     /// One agent, by its template and its index.
     Agent { template: String, index: i64 },
-    /// One account, by its identity.
-    Account { issuer: String, subject: String },
+    /// One account agent: the account, by its identity, and the agent, by
+    /// the identity of the daemon it is of, and its template and index
+    /// there.
+    AccountAgent { issuer: String, subject: String, daemon_issuer: String, daemon_subject: String, template: String, index: i64 },
+    /// Every agent one account holds, by the account's identity.
+    AccountAgentsOf { issuer: String, subject: String },
 }
 
 impl Who {
@@ -67,25 +75,37 @@ impl Who {
     pub fn user(&self) -> Option<User> {
         match self {
             Who::Agent { template, index } => Some(User::Agent { template: template.clone(), index: *index }),
-            Who::Account { issuer, subject } => Some(User::Account { issuer: issuer.clone(), subject: subject.clone() }),
+            Who::AccountAgent { issuer, subject, daemon_issuer, daemon_subject, template, index } => Some(User::AccountAgent {
+                issuer: issuer.clone(),
+                subject: subject.clone(),
+                daemon_issuer: daemon_issuer.clone(),
+                daemon_subject: daemon_subject.clone(),
+                template: template.clone(),
+                index: *index,
+            }),
             _ => None,
         }
+    }
+
+    /// Whether it is for everyone of a kind: for the permit list alone.
+    pub fn everyone(&self) -> bool {
+        matches!(self, Who::AllAgents | Who::AllAccountAgents)
     }
 
     /// Whether it names `user`, whose tags are `tags`.
     pub fn names(&self, user: &User, tags: &[String]) -> bool {
         match (self, user) {
-            (Who::AllAgents, User::Agent { .. }) | (Who::AllAccounts, User::Account { .. }) => true,
-            (Who::AgentsTagged(tag), User::Agent { .. }) | (Who::AccountsTagged(tag), User::Account { .. }) => tags.contains(tag),
-            (Who::Agent { template, index }, User::Agent { template: theirs, index: their_index }) => template == theirs && index == their_index,
-            (Who::Account { issuer, subject }, User::Account { issuer: theirs, subject: their_subject }) => issuer == theirs && subject == their_subject,
+            (Who::AllAgents, User::Agent { .. }) | (Who::AllAccountAgents, User::AccountAgent { .. }) => true,
+            (Who::AgentsTagged(tag), User::Agent { .. }) | (Who::AccountAgentsTagged(tag), User::AccountAgent { .. }) => tags.contains(tag),
+            (Who::Agent { .. } | Who::AccountAgent { .. }, _) => self.user().as_ref() == Some(user),
+            (Who::AccountAgentsOf { issuer, subject }, User::AccountAgent { issuer: theirs, subject: their_subject, .. }) => issuer == theirs && subject == their_subject,
             _ => false,
         }
     }
 
     /// Whether its naming `user` turns on `user`'s tags.
     fn by_tag(&self, user: &User) -> bool {
-        matches!((self, user), (Who::AgentsTagged(_), User::Agent { .. }) | (Who::AccountsTagged(_), User::Account { .. }))
+        matches!((self, user), (Who::AgentsTagged(_), User::Agent { .. }) | (Who::AccountAgentsTagged(_), User::AccountAgent { .. }))
     }
 
     /// Its name in the store: the same rule is always the same name.
@@ -120,19 +140,23 @@ mod tests {
         User::Agent { template: "t".into(), index }
     }
 
-    fn account(subject: &str) -> User {
-        User::Account { issuer: "i".into(), subject: subject.into() }
+    fn held(subject: &str, index: i64) -> User {
+        User::AccountAgent { issuer: "i".into(), subject: subject.into(), daemon_issuer: "i".into(), daemon_subject: "d".into(), template: "t".into(), index }
     }
 
     #[test]
     fn a_rule_reads_as_it_is_written() {
         for (who, written) in [
             (Who::AllAgents, json!("all_agents")),
-            (Who::AllAccounts, json!("all_accounts")),
+            (Who::AllAccountAgents, json!("all_account_agents")),
             (Who::AgentsTagged("team".into()), json!({"agents_tagged": "team"})),
-            (Who::AccountsTagged("ops".into()), json!({"accounts_tagged": "ops"})),
+            (Who::AccountAgentsTagged("ops".into()), json!({"account_agents_tagged": "ops"})),
             (Who::Agent { template: "t".into(), index: 2 }, json!({"agent": {"template": "t", "index": 2}})),
-            (Who::Account { issuer: "i".into(), subject: "s".into() }, json!({"account": {"issuer": "i", "subject": "s"}})),
+            (
+                Who::AccountAgent { issuer: "i".into(), subject: "s".into(), daemon_issuer: "di".into(), daemon_subject: "ds".into(), template: "t".into(), index: 2 },
+                json!({"account_agent": {"issuer": "i", "subject": "s", "daemon_issuer": "di", "daemon_subject": "ds", "template": "t", "index": 2}}),
+            ),
+            (Who::AccountAgentsOf { issuer: "i".into(), subject: "s".into() }, json!({"account_agents_of": {"issuer": "i", "subject": "s"}})),
         ] {
             assert_eq!(serde_json::to_value(&who).expect("written"), written);
             assert_eq!(serde_json::from_value::<Who>(written).expect("read"), who);
@@ -144,23 +168,27 @@ mod tests {
         let rules = vec![(List::Permit, Who::AllAgents), (List::Forbid, Who::Agent { template: "t".into(), index: 1 })];
         assert!(may(&rules, &agent(0), &[]));
         assert!(!may(&rules, &agent(1), &[]));
-        assert!(!may(&rules, &account("s"), &[]), "all agents is no account");
+        assert!(!may(&rules, &held("s", 0), &[]), "all agents is no account agent");
     }
 
     #[test]
-    fn the_forbid_list_wins() {
-        let rules = vec![(List::Permit, Who::Account { issuer: "i".into(), subject: "s".into() }), (List::Forbid, Who::AllAccounts)];
-        assert!(!may(&rules, &account("s"), &[]));
+    fn an_accounts_agents_one_by_one_or_all_together() {
+        let rules = vec![(List::Permit, Who::AccountAgentsOf { issuer: "i".into(), subject: "s".into() }), (List::Forbid, Who::AccountAgent { issuer: "i".into(), subject: "s".into(), daemon_issuer: "i".into(), daemon_subject: "d".into(), template: "t".into(), index: 1 })];
+        assert!(may(&rules, &held("s", 0), &[]));
+        assert!(!may(&rules, &held("s", 1), &[]), "the forbid list wins");
+        assert!(!may(&rules, &held("other", 0), &[]), "another account's agent");
+        assert!(!may(&rules, &agent(0), &[]));
+        assert!(may(&vec![(List::Permit, Who::AllAccountAgents)], &held("other", 0), &[]));
     }
 
     #[test]
     fn tags_are_the_users_own_kind() {
-        let rules = vec![(List::Permit, Who::AgentsTagged("team".into())), (List::Forbid, Who::AccountsTagged("team".into()))];
+        let rules = vec![(List::Permit, Who::AgentsTagged("team".into())), (List::Forbid, Who::AccountAgentsTagged("team".into()))];
         let team = ["team".to_string()];
         assert!(may(&rules, &agent(0), &team));
         assert!(!may(&rules, &agent(0), &[]));
-        assert!(!may(&rules, &account("s"), &team));
-        assert!(needs_tags(&rules, &agent(0)) && needs_tags(&rules, &account("s")));
+        assert!(!may(&rules, &held("s", 0), &team));
+        assert!(needs_tags(&rules, &agent(0)) && needs_tags(&rules, &held("s", 0)));
         assert!(!needs_tags(&vec![(List::Permit, Who::AllAgents)], &agent(0)));
     }
 

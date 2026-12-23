@@ -9,7 +9,7 @@ use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::container_proxy::inside::register::response::Response;
 use diverge_sdk::daemon::{key, reference};
 use diverge_sdk::shared::containers::request::Which;
-use diverge_sdk::shared::permission::{Grant, Reach, accounts, agents, roles, tools};
+use diverge_sdk::shared::permission::{Grant, Reach, accounts, agents, tools};
 use serde_json::{Value, json};
 
 use crate::Arguments;
@@ -29,15 +29,14 @@ pub fn own(registered: &Request) -> reference::Tool {
 }
 
 /// What Remote-Computer asks of the daemon: its own record, for the agents
-/// that have it and the address its API is exposed at; the roles and the
-/// accounts, for the accounts that may use it; the accounts and the
-/// agents that have it, for their tags; and to make requests of whom
-/// `requests` reaches ([`asked`](crate::asked)).
+/// that have it and the address its API is exposed at; the agents that
+/// have it, for their tags; the agents accounts hold, for those with it
+/// attached and their tags; and to make requests of whom `requests`
+/// reaches ([`asked`](crate::asked)).
 fn permissions(requests: &[crate::arguments::Request]) -> Vec<Grant> {
     let mut grants = vec![
         Grant::Tools(tools::Permission::Over { actions: vec![tools::Over::Get], within: tools::Within::Itself }),
-        Grant::Roles(roles::Permission::Over { actions: vec![roles::Over::List], within: Reach::Any }),
-        Grant::Accounts(accounts::Permission::Over { actions: vec![accounts::Over::Get, accounts::Over::List], within: Reach::Any }),
+        Grant::Accounts(accounts::Permission::Over { actions: vec![accounts::Over::AgentsList, accounts::Over::AgentsGet], within: Reach::Any }),
         Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Get, agents::Over::List], within: agents::Within::Attached }),
     ];
     grants.extend(requests.iter().cloned().map(Grant::from));

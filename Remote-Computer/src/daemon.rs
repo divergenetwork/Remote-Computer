@@ -1,26 +1,28 @@
 //! The daemon, as Remote-Computer reaches it: its users and their tags, and
 //! the address its API is exposed at, and the requests it makes.
 //!
+//! Its users are the agents that have it, as its own record lists them, and
+//! the agents accounts hold with it attached: the same rule for both, that
+//! only an agent with the tool uses it.
+//!
 //! Nothing is held open. Remote-Computer's own record is read once; every
 //! list is read to its `listed` and cancelled.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::daemon::client::Cancel;
 use diverge_sdk::daemon::endpoints::requests::create;
-use diverge_sdk::daemon::endpoints::{accounts, agents, roles, tools};
+use diverge_sdk::daemon::endpoints::{accounts, agents, tools};
 use diverge_sdk::daemon::reference;
 use diverge_sdk::daemon::expose::Door;
-use diverge_sdk::shared::Identity;
 use diverge_sdk::wire::client::handle::Handle;
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
 use tokio::sync::Mutex;
 
-use crate::caller::{self, User};
-use crate::eligible;
+use crate::caller::User;
 use crate::failure::Failure;
 use crate::register;
 
@@ -49,9 +51,9 @@ impl Daemon {
     }
 
     /// Remote-Computer's users, each with their tags: every agent that has
-    /// it, every account holding a role that lets it connect, and every
-    /// administrator. Its own record, the roles, the accounts and the agents
-    /// are read at once; any failing fails the whole.
+    /// it, and every agent an account holds with it attached. Its own
+    /// record, the agents and the accounts' agents are read at once; any
+    /// failing fails the whole.
     pub async fn users(&self, client: &Client, registered: &Request) -> Result<BTreeMap<User, Vec<String>>, Failure> {
         let handle = self.handle(client).await?;
         let outcome = users(&handle, registered).await;
@@ -61,8 +63,8 @@ impl Daemon {
         outcome
     }
 
-    /// One user's tags, as the daemon has them now. An administrator that
-    /// is no account has none.
+    /// One user's tags, as the daemon has them now: none for one it no
+    /// longer has.
     pub async fn tags(&self, client: &Client, user: &User) -> Result<Vec<String>, Failure> {
         let handle = self.handle(client).await?;
         let outcome = tags(&handle, user).await;
@@ -77,7 +79,7 @@ impl Daemon {
     /// withdraws it. One that cannot be made on the held connection is made
     /// on a new one.
     pub async fn ask(&self, client: &Client, text: &str) -> Result<(create::client::execute::ExecuteStream, Cancel), Failure> {
-        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], respondable: false, to: create::client::request::To::All, relay: None, via: None };
+        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], respondable: false, to: create::client::request::To::All, relay: None };
         let handle = self.handle(client).await?;
         if let Ok(opened) = create::client::execute::execute(&handle, &request).await {
             return Ok(opened);
@@ -101,57 +103,47 @@ impl Daemon {
 }
 
 /// The users, with their tags: the agents Remote-Computer's own record
-/// lists, the accounts holding a role whose grants reach that record, and
-/// the administrators.
+/// lists, and the agents accounts hold with it attached.
 async fn users(handle: &Handle, registered: &Request) -> Result<BTreeMap<User, Vec<String>>, Failure> {
-    let (own, roles, accounts, agents) = tokio::try_join!(own(handle, registered), roles(handle), accounts(handle), agents(handle))?;
+    let (own, agents, held) = tokio::try_join!(own(handle, registered), agents(handle), held(handle, &registered.template))?;
     let mut users = BTreeMap::new();
     for attached in &own.agents {
         let tags = agents.get(&(attached.agent.template.clone(), attached.agent.index)).cloned().unwrap_or_default();
         users.insert(User::Agent { template: attached.agent.template.clone(), index: attached.agent.index as i64 }, tags);
     }
-    let mut identities: BTreeSet<Identity> = accounts.iter().filter(|(_, (admin, _))| *admin).map(|(identity, _)| identity.clone()).collect();
-    for role in roles {
-        if eligible::reaches(&role.grants, &own) {
-            identities.extend(role.accounts);
-        }
-    }
-    for identity in identities {
-        let tags = accounts.get(&identity).map(|(_, tags)| tags.clone()).unwrap_or_default();
-        users.insert(caller::account(identity), tags);
+    for agent in held {
+        users.insert(User::account_agent(agent.identity, agent.agent), agent.tags);
     }
     Ok(users)
 }
 
 /// One user's tags: rule 4 of [`rules`](crate::rules).
 async fn tags(handle: &Handle, user: &User) -> Result<Vec<String>, Failure> {
-    match user {
-        User::Agent { template, index } => {
-            let request = agents::get::client::request::Frame { agent: reference::Agent::TemplateIndex { template: template.clone(), index: *index as u64 }, relay: None, via: None };
-            match agents::get::client::execute::execute(handle, &request).await {
-                Ok(agents::get::server::response::Frame::Found(agent)) => Ok(agent.tags),
-                Ok(agents::get::server::response::Frame::NotFound) => Ok(Vec::new()),
-                Ok(agents::get::server::response::Frame::Forbidden) => Err(Failure::Daemon("the daemon does not let Remote-Computer read that agent".to_string())),
-                Ok(agents::get::server::response::Frame::Error(error)) => Err(Failure::Daemon(error.0.to_string())),
-                Err(error) => Err(Failure::Daemon(error.to_string())),
-            }
-        }
-        User::Account { issuer, subject } => {
-            let request = accounts::get::client::request::Frame { account: Identity { issuer: issuer.clone(), subject: subject.clone() }, relay: None, via: None };
-            match accounts::get::client::execute::execute(handle, &request).await {
-                Ok(accounts::get::server::response::Frame::Found(account)) => Ok(account.tags),
-                Ok(accounts::get::server::response::Frame::NotFound) => Ok(Vec::new()),
-                Ok(accounts::get::server::response::Frame::Forbidden) => Err(Failure::Daemon("the daemon does not let Remote-Computer read that account".to_string())),
-                Ok(accounts::get::server::response::Frame::Error(error)) => Err(Failure::Daemon(error.0.to_string())),
-                Err(error) => Err(Failure::Daemon(error.to_string())),
-            }
-        }
+    if let Some((account, agent)) = user.held() {
+        let request = accounts::agents::get::client::request::Frame { account: Some(account), agent, relay: None };
+        return match accounts::agents::get::client::execute::execute(handle, &request).await {
+            Ok(accounts::agents::get::server::response::Frame::Found(agent)) => Ok(agent.tags),
+            Ok(accounts::agents::get::server::response::Frame::NotFound) => Ok(Vec::new()),
+            Ok(accounts::agents::get::server::response::Frame::Forbidden) => Err(Failure::Daemon("the daemon does not let Remote-Computer read that account's agent".to_string())),
+            Ok(accounts::agents::get::server::response::Frame::Error(error)) => Err(Failure::Daemon(error.0.to_string())),
+            Err(error) => Err(Failure::Daemon(error.to_string())),
+        };
+    }
+    let User::Agent { template, index } = user else { return Ok(Vec::new()) };
+    let request = agents::get::client::request::Frame { agent: reference::Agent::TemplateIndex { template: template.clone(), index: *index as u64 }, relay: None };
+    match agents::get::client::execute::execute(handle, &request).await {
+        // An agent deleted, still held elsewhere, has no tags here.
+        Ok(agents::get::server::response::Frame::Found(item)) => Ok(item.agent().map(|agent| agent.tags.clone()).unwrap_or_default()),
+        Ok(agents::get::server::response::Frame::NotFound) => Ok(Vec::new()),
+        Ok(agents::get::server::response::Frame::Forbidden) => Err(Failure::Daemon("the daemon does not let Remote-Computer read that agent".to_string())),
+        Ok(agents::get::server::response::Frame::Error(error)) => Err(Failure::Daemon(error.0.to_string())),
+        Err(error) => Err(Failure::Daemon(error.to_string())),
     }
 }
 
 /// Remote-Computer's own record.
 async fn own(handle: &Handle, registered: &Request) -> Result<tools::list::server::response::Listed, Failure> {
-    let request = tools::get::client::request::Frame { tool: register::own(registered), arguments: false, relay: None, via: None };
+    let request = tools::get::client::request::Frame { tool: register::own(registered), arguments: false, relay: None };
     match tools::get::client::execute::execute(handle, &request).await {
         Ok(tools::get::server::response::Frame::Found(found)) => Ok(found),
         Ok(tools::get::server::response::Frame::NotFound) => Err(Failure::Daemon("the daemon has no record of Remote-Computer".to_string())),
@@ -161,46 +153,26 @@ async fn own(handle: &Handle, registered: &Request) -> Result<tools::list::serve
     }
 }
 
-/// Every role, with its grants and the accounts holding it.
-async fn roles(handle: &Handle) -> Result<Vec<roles::list::server::response::Role>, Failure> {
-    use roles::list::server::response::Frame;
-    let request = roles::list::client::request::Frame::default();
-    let (mut stream, cancel) = roles::list::client::execute::execute(handle, &request).await.map_err(|error| Failure::Daemon(error.to_string()))?;
-    let mut roles = Vec::new();
-    let outcome = loop {
-        match stream.next().await {
-            Some(Ok(Frame::Added(role))) => roles.push(role),
-            Some(Ok(Frame::Listed)) => break Ok(roles),
-            Some(Ok(Frame::Forbidden)) => break Err(Failure::Daemon("the daemon does not let Remote-Computer list the roles".to_string())),
-            Some(Ok(Frame::Error(error))) => break Err(Failure::Daemon(error.0.to_string())),
-            Some(Ok(Frame::Changed(_) | Frame::Removed(_))) => {}
-            Some(Err(error)) => break Err(Failure::Daemon(error.to_string())),
-            None => break Err(Failure::Daemon("the list of roles ended before it was whole".to_string())),
-        }
+/// Every agent an account holds with Remote-Computer, of `template`,
+/// attached.
+async fn held(handle: &Handle, template: &str) -> Result<Vec<accounts::agents::list::server::response::Agent>, Failure> {
+    use accounts::agents::list::server::response::Frame;
+    let request = accounts::agents::list::client::request::Frame {
+        filter: accounts::agents::list::client::request::Filter { tools: vec![template.to_string()], ..Default::default() },
+        count: None,
+        relay: None,
     };
-    let _ = cancel.cancel().await;
-    outcome
-}
-
-/// Every account, and every administrator (an identity the daemon's
-/// configuration names, which holds every grant): whether it is an
-/// administrator, and its tags.
-async fn accounts(handle: &Handle) -> Result<HashMap<Identity, (bool, Vec<String>)>, Failure> {
-    use accounts::list::server::response::Frame;
-    let request = accounts::list::client::request::Frame::default();
-    let (mut stream, cancel) = accounts::list::client::execute::execute(handle, &request).await.map_err(|error| Failure::Daemon(error.to_string()))?;
-    let mut accounts = HashMap::new();
+    let (mut stream, cancel) = accounts::agents::list::client::execute::execute(handle, &request).await.map_err(|error| Failure::Daemon(error.to_string()))?;
+    let mut held = Vec::new();
     let outcome = loop {
         match stream.next().await {
-            Some(Ok(Frame::Added(account))) => {
-                accounts.insert(account.identity, (account.admin, account.tags));
-            }
-            Some(Ok(Frame::Listed)) => break Ok(accounts),
-            Some(Ok(Frame::Forbidden)) => break Err(Failure::Daemon("the daemon does not let Remote-Computer list the accounts".to_string())),
+            Some(Ok(Frame::Added(agent))) => held.push(agent),
+            Some(Ok(Frame::Listed)) => break Ok(held),
+            Some(Ok(Frame::Forbidden)) => break Err(Failure::Daemon("the daemon does not let Remote-Computer list the agents accounts hold".to_string())),
             Some(Ok(Frame::Error(error))) => break Err(Failure::Daemon(error.0.to_string())),
             Some(Ok(Frame::Changed(_) | Frame::Removed(_))) => {}
             Some(Err(error)) => break Err(Failure::Daemon(error.to_string())),
-            None => break Err(Failure::Daemon("the list of accounts ended before it was whole".to_string())),
+            None => break Err(Failure::Daemon("the list of the agents accounts hold ended before it was whole".to_string())),
         }
     };
     let _ = cancel.cancel().await;
@@ -216,7 +188,8 @@ async fn agents(handle: &Handle) -> Result<HashMap<(String, u64), Vec<String>>, 
     let mut agents = HashMap::new();
     let outcome = loop {
         match stream.next().await {
-            Some(Ok(Frame::Added(agent))) => {
+            // An agent deleted, still held elsewhere, has the tool no more.
+            Some(Ok(Frame::Added(agents::list::server::response::Item::Agent(agent)))) => {
                 agents.insert((agent.template, agent.index), agent.tags);
             }
             Some(Ok(Frame::Listed)) => break Ok(agents),

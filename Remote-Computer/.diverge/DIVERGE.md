@@ -319,8 +319,8 @@ version of both.
 
 - A provider that offers `expose`. Remote-Computer's API is published there at a public URL, and every
   link connects to it.
-- An agent to give Remote-Computer-Admin to, or your own account, to add computers and allow users
-  (see Remote-Computer-Admin).
+- An agent to give Remote-Computer-Admin to, or an agent your own account holds, to add computers and
+  allow users (see Remote-Computer-Admin).
 
 ## Setting it up
 
@@ -361,9 +361,19 @@ asks every account; `{"agents": "attached"}` asks the agents that have Remote-Co
 computer's place, and so see the commands and the screen actions its users send. Reach only the people
 who set the computers up.
 
-**Accounts** use it too. An account whose roles grant `connect` over tools reaching Remote-Computer
-(for example `{"tools":{"actions":["connect"],"within":"any"}}`) can call its tools with
-`diverge run tools connect call-tool`. Administrators always can.
+**An account's agents** use it too: an agent of another daemon whose daemon reaches this one as an
+account, or one you name yourself. Each is a user of its own, and uses Remote-Computer only while it has
+it attached. Another daemon attaches it for its agents that list Remote-Computer. To use it from the CLI as
+your own account, make an agent record, attach Remote-Computer to it, and connect for it:
+
+```bash
+diverge run accounts agents create '{"daemon_issuer":"<issuer>","daemon_subject":"<subject>","template":"<agent template id>","index":0}'
+diverge run accounts agents attach '{"daemon_issuer":"<issuer>","daemon_subject":"<subject>","template":"<agent template id>","index":0,"tool":"<template id>"}'
+diverge run tools connect call-tool --name list_computers '{"template":"<template id>","agent":{"daemon_issuer":"<issuer>","daemon_subject":"<subject>","template":"<agent template id>","index":0}}'
+```
+
+The four members name the agent as you choose; the record lasts seven days unless it is made again. An
+account that connects for no agent of its own is refused.
 
 ## Linking a computer
 
@@ -411,7 +421,7 @@ Nobody may use a new computer until Remote-Computer-Admin allows them.
 ## What it is allowed to do
 
 - **Read its own record**: the agents that have it, and the address its API is published at.
-- **List the roles and the accounts**, to know which accounts may use it.
+- **List the agents accounts hold**, to know which have it attached, with their tags.
 - **Read the agents that have it**, for their tags, which its rules can name.
 - **Make requests of whom `requests` reaches**, and of no one else: the request above.
 - **Take orders from one Remote-Computer-Admin only**: the release it was made with. Any other tool

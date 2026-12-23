@@ -71,13 +71,21 @@ impl ServerHandler for Admin {
     }
 }
 
-/// Who is calling, as the daemon attests it: an agent, by its template and
-/// index, or an account, by its identity, as Remote-Computer names its
-/// users. Anyone else is refused.
+/// Who is calling, as the daemon attests it, as Remote-Computer names its
+/// users: an agent, by its template and index, or an account's agent, by
+/// the account and the agent. An account calling for no agent of its own,
+/// and anyone else, is refused.
 fn caller(meta: &MetaObject) -> Result<serde_json::Value, String> {
     match attestation::request(meta).map_err(|error| error.to_string())? {
         Caller::Agent(agent) => Ok(serde_json::json!({ "agent": { "template": agent.key.template, "index": agent.key.index } })),
-        Caller::Client { identity, .. } => Ok(serde_json::json!({ "account": { "issuer": identity.issuer, "subject": identity.subject } })),
-        _ => Err("only agents and accounts use Remote-Computer-Admin".to_string()),
+        Caller::Client { identity, agent: Some(agent), .. } => Ok(serde_json::json!({ "account_agent": {
+            "issuer": identity.issuer,
+            "subject": identity.subject,
+            "daemon_issuer": agent.daemon_issuer,
+            "daemon_subject": agent.daemon_subject,
+            "template": agent.template,
+            "index": agent.index,
+        } })),
+        _ => Err("only agents use Remote-Computer-Admin: an account connects for an agent it holds, with Remote-Computer-Admin attached".to_string()),
     }
 }

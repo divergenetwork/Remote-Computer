@@ -310,8 +310,8 @@ struct Ruled {
 }
 
 /// `POST /api/admin/permit`: the rule put in the permit list, and out of the
-/// forbid list. A rule for one agent or account is taken only for one of
-/// Remote-Computer's users, so a mistyped one is caught.
+/// forbid list. A rule for one agent or account agent is taken only for one
+/// of Remote-Computer's users, so a mistyped one is caught.
 async fn permit(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Ruled>) -> Response {
     answered(
         async {
@@ -321,7 +321,7 @@ async fn permit(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body
                 && !state.daemon.users(&state.client, registered).await?.contains_key(&user)
             {
                 return Err(refused!(
-                    "{user} is not one of Remote-Computer's users: give the agent Remote-Computer, or the account a role that lets it connect to Remote-Computer, first"
+                    "{user} is not one of Remote-Computer's users: give the agent Remote-Computer, or attach Remote-Computer to the account's agent, first"
                 ));
             }
             let pool = state.store.pool(&state.client).await?;
