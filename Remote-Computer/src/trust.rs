@@ -11,8 +11,8 @@
 
 use crate::failure::{Failure, refused};
 
-/// The digest of Remote-Computer-Admin 1.0.2, as released: rule 1.
-pub const ADMIN_DIGEST: Option<&str> = Some("sha256:ea1905d6d9f4bf56022dbd1434536d8822d0536d2131948aaec39b1932aeea78");
+/// The digest of Remote-Computer-Admin 1.0.3, as released: rule 1.
+pub const ADMIN_DIGEST: Option<&str> = Some("sha256:45e02573d08a29df04620c54de59877ec6f3499f077bd1b91d4aec4de998c37a");
 
 /// `Ok` where `digest` is the trusted admin's; refused where it is not, or
 /// where none is trusted (rule 2).
