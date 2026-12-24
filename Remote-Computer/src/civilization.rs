@@ -1,8 +1,7 @@
 //! The civilization, as Remote-Computer reaches it: its users and their tags, and
 //! the address its API is exposed at, and the requests it makes.
 //!
-//! Its users are the agents that have it, as its own record lists them, and
-//! the agents accounts hold with it attached: the same rule for both, that
+//! Its users are the agents that have it, as its own record lists them:
 //! only an agent with the tool uses it.
 //!
 //! Nothing is held open. Remote-Computer's own record is read once; every
@@ -14,7 +13,7 @@ use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::civilization::client::Cancel;
 use diverge_sdk::civilization::endpoints::requests::create;
-use diverge_sdk::civilization::endpoints::{accounts, agents, tools};
+use diverge_sdk::civilization::endpoints::{agents, tools};
 use diverge_sdk::civilization::reference;
 use diverge_sdk::civilization::expose::Door;
 use diverge_sdk::wire::client::handle::Handle;
@@ -51,9 +50,8 @@ impl Civilization {
     }
 
     /// Remote-Computer's users, each with their tags: every agent that has
-    /// it, and every agent an account holds with it attached. Its own
-    /// record, the agents and the accounts' agents are read at once; any
-    /// failing fails the whole.
+    /// it. Its own record and the agents are read at once; either failing
+    /// fails the whole.
     pub async fn users(&self, client: &Client, registered: &Request) -> Result<BTreeMap<User, Vec<String>>, Failure> {
         let handle = self.handle(client).await?;
         let outcome = users(&handle, registered).await;
@@ -103,37 +101,23 @@ impl Civilization {
 }
 
 /// The users, with their tags: the agents Remote-Computer's own record
-/// lists, and the agents accounts hold with it attached.
+/// lists.
 async fn users(handle: &Handle, registered: &Request) -> Result<BTreeMap<User, Vec<String>>, Failure> {
-    let (own, agents, held) = tokio::try_join!(own(handle, registered), agents(handle), held(handle, &registered.template))?;
+    let (own, agents) = tokio::try_join!(own(handle, registered), agents(handle))?;
     let mut users = BTreeMap::new();
     for attached in &own.agents {
         let tags = agents.get(&(attached.agent.template.clone(), attached.agent.index)).cloned().unwrap_or_default();
         users.insert(User::Agent { template: attached.agent.template.clone(), index: attached.agent.index as i64 }, tags);
-    }
-    for agent in held {
-        users.insert(User::account_agent(agent.identity, agent.agent), agent.tags);
     }
     Ok(users)
 }
 
 /// One user's tags: rule 4 of [`rules`](crate::rules).
 async fn tags(handle: &Handle, user: &User) -> Result<Vec<String>, Failure> {
-    if let Some((account, agent)) = user.held() {
-        let request = accounts::agents::get::client::request::Frame { account: Some(account), agent, relay: None };
-        return match accounts::agents::get::client::execute::execute(handle, &request).await {
-            Ok(accounts::agents::get::server::response::Frame::Found(agent)) => Ok(agent.tags),
-            Ok(accounts::agents::get::server::response::Frame::NotFound) => Ok(Vec::new()),
-            Ok(accounts::agents::get::server::response::Frame::Forbidden) => Err(Failure::Civilization("the civilization does not let Remote-Computer read that account's agent".to_string())),
-            Ok(accounts::agents::get::server::response::Frame::Error(error)) => Err(Failure::Civilization(error.0.to_string())),
-            Err(error) => Err(Failure::Civilization(error.to_string())),
-        };
-    }
-    let User::Agent { template, index } = user else { return Ok(Vec::new()) };
+    let User::Agent { template, index } = user;
     let request = agents::get::client::request::Frame { agent: reference::Agent::TemplateIndex { template: template.clone(), index: *index as u64 }, relay: None };
     match agents::get::client::execute::execute(handle, &request).await {
-        // An agent deleted, still held elsewhere, has no tags here.
-        Ok(agents::get::server::response::Frame::Found(item)) => Ok(item.agent().map(|agent| agent.tags.clone()).unwrap_or_default()),
+        Ok(agents::get::server::response::Frame::Found(agent)) => Ok(agent.tags),
         Ok(agents::get::server::response::Frame::NotFound) => Ok(Vec::new()),
         Ok(agents::get::server::response::Frame::Forbidden) => Err(Failure::Civilization("the civilization does not let Remote-Computer read that agent".to_string())),
         Ok(agents::get::server::response::Frame::Error(error)) => Err(Failure::Civilization(error.0.to_string())),
@@ -153,32 +137,6 @@ async fn own(handle: &Handle, registered: &Request) -> Result<tools::list::serve
     }
 }
 
-/// Every agent an account holds with Remote-Computer, of `template`,
-/// attached.
-async fn held(handle: &Handle, template: &str) -> Result<Vec<accounts::agents::list::server::response::Agent>, Failure> {
-    use accounts::agents::list::server::response::Frame;
-    let request = accounts::agents::list::client::request::Frame {
-        filter: accounts::agents::list::client::request::Filter { tools: vec![template.to_string()], ..Default::default() },
-        count: None,
-        relay: None,
-    };
-    let (mut stream, cancel) = accounts::agents::list::client::execute::execute(handle, &request).await.map_err(|error| Failure::Civilization(error.to_string()))?;
-    let mut held = Vec::new();
-    let outcome = loop {
-        match stream.next().await {
-            Some(Ok(Frame::Added(agent))) => held.push(agent),
-            Some(Ok(Frame::Listed)) => break Ok(held),
-            Some(Ok(Frame::Forbidden)) => break Err(Failure::Civilization("the civilization does not let Remote-Computer list the agents accounts hold".to_string())),
-            Some(Ok(Frame::Error(error))) => break Err(Failure::Civilization(error.0.to_string())),
-            Some(Ok(Frame::Changed(_) | Frame::Removed(_))) => {}
-            Some(Err(error)) => break Err(Failure::Civilization(error.to_string())),
-            None => break Err(Failure::Civilization("the list of the agents accounts hold ended before it was whole".to_string())),
-        }
-    };
-    let _ = cancel.cancel().await;
-    outcome
-}
-
 /// The tags of every agent that has Remote-Computer, by its template and
 /// index.
 async fn agents(handle: &Handle) -> Result<HashMap<(String, u64), Vec<String>>, Failure> {
@@ -188,8 +146,7 @@ async fn agents(handle: &Handle) -> Result<HashMap<(String, u64), Vec<String>>, 
     let mut agents = HashMap::new();
     let outcome = loop {
         match stream.next().await {
-            // An agent deleted, still held elsewhere, has the tool no more.
-            Some(Ok(Frame::Added(agents::list::server::response::Item::Agent(agent)))) => {
+            Some(Ok(Frame::Added(agent))) => {
                 agents.insert((agent.template, agent.index), agent.tags);
             }
             Some(Ok(Frame::Listed)) => break Ok(agents),

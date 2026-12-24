@@ -31,7 +31,6 @@ use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::civilization::client::Cancel;
 use diverge_sdk::civilization::endpoints::requests::create::server::response::Frame;
 use diverge_sdk::civilization::link::{Agent, Link, Tab, Target};
-use diverge_sdk::shared::Identity;
 use futures_util::StreamExt as _;
 use remote_computer_protocol as protocol;
 use tokio::sync::{Mutex, Notify};
@@ -182,13 +181,10 @@ async fn look(state: &State, registered: &Request) -> Result<Duration, Failure> 
     Ok(next)
 }
 
-/// Whoever added a computer, as a link names them: an agent by its log,
-/// and an account's agent by its account's, which is the log this civilization
-/// keeps of it.
+/// Whoever added a computer, as a link names them: an agent, by its log.
 fn adder(user: &User) -> Target {
     match user {
         User::Agent { template, index } => Target::Agent(Agent { template: template.clone(), index: u64::try_from(*index).unwrap_or_default() }),
-        User::AccountAgent { issuer, subject, .. } => Target::Account(Identity { issuer: issuer.clone(), subject: subject.clone() }),
     }
 }
 
@@ -253,17 +249,4 @@ mod tests {
         assert!(!text.contains("never connected"));
     }
 
-    #[test]
-    fn an_account_agent_that_added_it_is_linked_by_its_accounts_log() {
-        let mut unlinked = computer(None);
-        unlinked.added_by = User::AccountAgent {
-            issuer: "https://identity.diverge.network".into(),
-            subject: "ronald.admin".into(),
-            civilization_issuer: "https://identity.diverge.network".into(),
-            civilization_subject: "ronald.civilization-b".into(),
-            template: "9f2c".into(),
-            index: 0,
-        };
-        assert!(text(&unlinked, "https://x.example").contains("diverge://accounts/https%3A%2F%2Fidentity.diverge.network/ronald.admin/logs"));
-    }
 }

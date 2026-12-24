@@ -275,7 +275,7 @@
         ]
       },
       "ToolKeyOwner": {
-        "description": "Whose a listed tool is: the one agent it is for, or\nnobody in particular. Externally tagged on the wire, snake case:\n`{\"agent\":{\"template\":…,\"index\":…}}`, or the string `\"template\"`. An\nagent is named by its template and index and never by its name,\nwhich may be given again. A tool another civilization runs has no form\nhere: no list names one.",
+        "description": "Whose a listed tool is: the one agent it is for, or\nnobody in particular. Externally tagged on the wire, snake case:\n`{\"agent\":{\"template\":…,\"index\":…}}`, or the string `\"template\"`. An\nagent is named by its template and index and never by its name,\nwhich may be given again.",
         "oneOf": [
           {
             "description": "The one agent, once and for all: a tool's whose\ntemplate's image's `scope` is `instance`.",
@@ -319,8 +319,8 @@ version of both.
 
 - A provider that offers `expose`. Remote-Computer's API is published there at a public URL, and every
   link connects to it.
-- An agent to give Remote-Computer-Admin to, or an agent your own account holds, to add computers and
-  allow users (see Remote-Computer-Admin).
+- An agent to give Remote-Computer-Admin to, to add computers and allow users (see
+  Remote-Computer-Admin).
 
 ## Setting it up
 
@@ -360,20 +360,6 @@ asks every account; `{"agents": "attached"}` asks the agents that have Remote-Co
 **The request holds the computer's key.** Whoever receives it can link a computer of their own in that
 computer's place, and so see the commands and the screen actions its users send. Reach only the people
 who set the computers up.
-
-**An account's agents** use it too: an agent of another civilization whose civilization reaches this one as an
-account, or one you name yourself. Each is a user of its own, and uses Remote-Computer only while it has
-it attached. Another civilization attaches it for its agents that list Remote-Computer. To use it from the CLI as
-your own account, make an agent record, attach Remote-Computer to it, and connect for it:
-
-```bash
-diverge run accounts agents create '{"civilization_issuer":"<issuer>","civilization_subject":"<subject>","template":"<agent template id>","index":0}'
-diverge run accounts agents attach '{"civilization_issuer":"<issuer>","civilization_subject":"<subject>","template":"<agent template id>","index":0,"tool":"<template id>"}'
-diverge run tools connect call-tool --name list_computers '{"template":"<template id>","agent":{"civilization_issuer":"<issuer>","civilization_subject":"<subject>","template":"<agent template id>","index":0}}'
-```
-
-The four members name the agent as you choose; the record lasts seven days unless it is made again. An
-account that connects for no agent of its own is refused.
 
 ## Linking a computer
 
@@ -421,7 +407,6 @@ Nobody may use a new computer until Remote-Computer-Admin allows them.
 ## What it is allowed to do
 
 - **Read its own record**: the agents that have it, and the address its API is published at.
-- **List the agents accounts hold**, to know which have it attached, with their tags.
 - **Read the agents that have it**, for their tags, which its rules can name.
 - **Make requests of whom `requests` reaches**, and of no one else: the request above.
 - **Take orders from one Remote-Computer-Admin only**: the release it was made with. Any other tool

@@ -165,7 +165,7 @@ impl Remote {
         outcome?;
         listed.sort_by_key(|tool| std::cmp::Reverse(tool.created));
         for tool in listed {
-            let Some(template) = tool.template.as_ref() else { continue };
+            let template = &tool.template;
             if matches!(tool.owner, key::Owner::Template) && template.image.digest == trusted {
                 *self.found.lock().await = Some(tool.id.clone());
                 return Ok(tool.id);

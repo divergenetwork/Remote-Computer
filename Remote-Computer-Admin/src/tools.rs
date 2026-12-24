@@ -63,10 +63,6 @@ pub struct ListComputers {
 pub enum User {
     /// An agent, by its template and its index.
     Agent { template: String, index: i64 },
-    /// An agent an account holds: the account, by its identity, and the
-    /// agent, by the identity of the civilization it is of, and its template and
-    /// index there.
-    AccountAgent { issuer: String, subject: String, civilization_issuer: String, civilization_subject: String, template: String, index: i64 },
 }
 
 /// A page of the users.
@@ -91,20 +87,10 @@ pub struct ListUsers {
 pub enum Permitted {
     /// Every agent that has Remote-Computer: `"all_agents"`.
     AllAgents,
-    /// Every agent an account holds with Remote-Computer attached:
-    /// `"all_account_agents"`.
-    AllAccountAgents,
     /// The agents with this tag: `{"agents_tagged": "<tag>"}`.
     AgentsTagged(String),
-    /// The account agents with this tag, their own and not their
-    /// account's: `{"account_agents_tagged": "<tag>"}`.
-    AccountAgentsTagged(String),
     /// One agent, by its template and its index, as `list_users` names it.
     Agent { template: String, index: i64 },
-    /// One account agent, as `list_users` names it.
-    AccountAgent { issuer: String, subject: String, civilization_issuer: String, civilization_subject: String, template: String, index: i64 },
-    /// Every agent one account holds, by the account's identity.
-    AccountAgentsOf { issuer: String, subject: String },
 }
 
 /// Who a forbid rule is for: as a permit rule, but never everyone.
@@ -113,14 +99,8 @@ pub enum Permitted {
 pub enum Forbidden {
     /// The agents with this tag: `{"agents_tagged": "<tag>"}`.
     AgentsTagged(String),
-    /// The account agents with this tag: `{"account_agents_tagged": "<tag>"}`.
-    AccountAgentsTagged(String),
     /// One agent, by its template and its index, as `list_users` names it.
     Agent { template: String, index: i64 },
-    /// One account agent, as `list_users` names it.
-    AccountAgent { issuer: String, subject: String, civilization_issuer: String, civilization_subject: String, template: String, index: i64 },
-    /// Every agent one account holds, by the account's identity.
-    AccountAgentsOf { issuer: String, subject: String },
 }
 
 /// A computer, and who to permit.
@@ -170,10 +150,10 @@ pub fn all() -> Vec<Tool> {
         tool::<Add>("add_computer", "Add a computer. Answers how to download its link, start it on the computer with its key, and set it up to start with the computer."),
         tool::<Rename>("rename_computer", "Rename a computer. Its users call it by the new name."),
         tool::<Named>("remove_computer", "Remove a computer: its link is closed, its key no longer works, and no one may use it."),
-        tool::<Permit>("permit", "Put a rule in a computer's permit list, and take it out of its forbid list: let every agent, every account agent, the agents or the account agents with a tag, one agent, one account agent, or every agent one account holds use the computer, its shell and its screen, freely, while its link runs."),
-        tool::<Forbid>("forbid", "Put a rule in a computer's forbid list, and take it out of its permit list: the agents or the account agents with a tag, one agent, one account agent, or every agent one account holds, may not use the computer, whatever its permit list says."),
+        tool::<Permit>("permit", "Put a rule in a computer's permit list, and take it out of its forbid list: let every agent, the agents with a tag, or one agent use the computer, its shell and its screen, freely, while its link runs."),
+        tool::<Forbid>("forbid", "Put a rule in a computer's forbid list, and take it out of its permit list: the agents with a tag, or one agent, may not use the computer, whatever its permit list says."),
         tool::<Clear>("clear", "Take a rule out of a computer's permit list or forbid list."),
-        tool::<ListUsers>("list_users", "The users of Remote-Computer (the agents that have it, and the agents accounts hold with it attached), each with their tags and the computers they may use. A page at a time: `more_before` and `more_after` say whether there are more, which `before` and `after` reach."),
+        tool::<ListUsers>("list_users", "The users of Remote-Computer (the agents that have it), each with their tags and the computers they may use. A page at a time: `more_before` and `more_after` say whether there are more, which `before` and `after` reach."),
     ]
 }
 
@@ -262,8 +242,7 @@ mod tests {
 
     #[test]
     fn a_rule_is_written_as_remote_computer_reads_it() {
-        let account_agent = json!({"account_agent": {"issuer": "i", "subject": "s", "civilization_issuer": "di", "civilization_subject": "ds", "template": "t", "index": 2}});
-        for written in [json!("all_agents"), json!("all_account_agents"), json!({"agents_tagged": "team"}), json!({"account_agents_tagged": "ops"}), json!({"agent": {"template": "t", "index": 2}}), account_agent, json!({"account_agents_of": {"issuer": "i", "subject": "s"}})] {
+        for written in [json!("all_agents"), json!({"agents_tagged": "team"}), json!({"agent": {"template": "t", "index": 2}})] {
             let who: Permitted = serde_json::from_value(written.clone()).expect("a rule");
             assert_eq!(serde_json::to_value(&who).expect("written"), written);
         }
@@ -272,7 +251,6 @@ mod tests {
     #[test]
     fn forbid_never_takes_everyone() {
         assert!(serde_json::from_value::<Forbidden>(json!("all_agents")).is_err());
-        assert!(serde_json::from_value::<Forbidden>(json!("all_account_agents")).is_err());
         assert!(serde_json::from_value::<Forbidden>(json!("all_accounts")).is_err(), "no rule names a bare account");
         assert!(serde_json::from_value::<Forbidden>(json!({"agents_tagged": "team"})).is_ok());
     }

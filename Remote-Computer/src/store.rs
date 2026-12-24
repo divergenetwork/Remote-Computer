@@ -241,7 +241,7 @@ pub async fn remove(pool: &PgPool, name: &str) -> Result<i64, Failure> {
 /// stays as it is.
 pub async fn add_rule(pool: &PgPool, name: &str, list: List, who: &Who) -> Result<(), Failure> {
     if list == List::Forbid && who.everyone() {
-        return Err(refused!("forbid takes tags, agents, account agents and accounts' agents: to let no agent or no account agent use {name:?}, leave them out of its permit list"));
+        return Err(refused!("forbid takes tags and agents: to let no agent use {name:?}, leave it out of its permit list"));
     }
     let id = named(pool, name).await?;
     let mut transaction = pool.begin().await?;

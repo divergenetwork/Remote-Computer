@@ -310,8 +310,8 @@ struct Ruled {
 }
 
 /// `POST /api/admin/permit`: the rule put in the permit list, and out of the
-/// forbid list. A rule for one agent or account agent is taken only for one
-/// of Remote-Computer's users, so a mistyped one is caught.
+/// forbid list. A rule for one agent is taken only for one of
+/// Remote-Computer's users, so a mistyped one is caught.
 async fn permit(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body): Json<Ruled>) -> Response {
     answered(
         async {

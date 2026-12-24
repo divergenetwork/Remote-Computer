@@ -19,8 +19,8 @@
 # Remote-Computer-Admin
 
 Adds computers to Remote-Computer, hands out the program each computer runs, and says which agents may
-use which computer: this civilization's agents, and the agents accounts hold. Whoever has this tool runs every
-computer: give it only to an agent you trust with that, or keep it for an agent your own account holds.
+use which computer. Whoever has this tool runs every computer: give it only to an agent you trust with
+that.
 
 ## Before you start
 
@@ -45,10 +45,7 @@ diverge run tools templates create '{
 diverge run agents edit '{"agent":{"name":"<agent>"},"patch":[{"op":"add","path":"/tools/<template id>","value":{}}]}'
 ```
 
-Every agent that has it shares one, over the same computers. An agent your own account holds can use it
-too, with it attached: make the agent record and attach it as Remote-Computer's page shows, then connect
-for that agent with `diverge run tools connect call-tool`. An account that connects for no agent of its
-own is refused.
+Every agent that has it shares one, over the same computers.
 
 ## Using it
 
@@ -59,13 +56,10 @@ An agent that has it gains these tools:
 - `list_computers`: every computer, whether its link is connected, its system, who is using its screen,
   and who may use it.
 - `rename_computer` and `remove_computer`. Removing one closes its link, and its key stops working.
-- `permit`: lets someone use a computer: every agent, every account agent, the agents or the account
-  agents with a tag, one agent, one account agent, or every agent one account holds.
-- `forbid`: keeps the agents or the account agents with a tag, one agent, one account agent, or every agent
-  one account holds, off a computer, whatever `permit` says.
+- `permit`: lets someone use a computer: every agent, the agents with a tag, or one agent.
+- `forbid`: keeps the agents with a tag, or one agent, off a computer, whatever `permit` says.
 - `clear`: takes a rule away.
-- `list_users`: the agents that have Remote-Computer and the agents accounts hold with it attached, with
-  their tags and the computers each may use.
+- `list_users`: the agents that have Remote-Computer, with their tags and the computers each may use.
 
 A new computer can be used by nobody until you `permit` someone. A permitted user gets the computer's
 shell and screen in full, while its link runs.

@@ -72,20 +72,10 @@ impl ServerHandler for Admin {
 }
 
 /// Who is calling, as the civilization attests it, as Remote-Computer names its
-/// users: an agent, by its template and index, or an account's agent, by
-/// the account and the agent. An account calling for no agent of its own,
-/// and anyone else, is refused.
+/// users: an agent, by its template and index. Anyone else is refused.
 fn caller(meta: &MetaObject) -> Result<serde_json::Value, String> {
     match attestation::request(meta).map_err(|error| error.to_string())? {
         Caller::Agent(agent) => Ok(serde_json::json!({ "agent": { "template": agent.key.template, "index": agent.key.index } })),
-        Caller::Client { identity, agent: Some(agent), .. } => Ok(serde_json::json!({ "account_agent": {
-            "issuer": identity.issuer,
-            "subject": identity.subject,
-            "civilization_issuer": agent.civilization_issuer,
-            "civilization_subject": agent.civilization_subject,
-            "template": agent.template,
-            "index": agent.index,
-        } })),
-        _ => Err("only agents use Remote-Computer-Admin: an account connects for an agent it holds, with Remote-Computer-Admin attached".to_string()),
+        _ => Err("only agents use Remote-Computer-Admin".to_string()),
     }
 }
