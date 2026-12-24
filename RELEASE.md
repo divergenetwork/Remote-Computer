@@ -15,7 +15,7 @@ Some images name another by its digest, so they are released in order: see [Pinn
 
 ## A version
 
-1. **Raise `version`** in the `Cargo.toml` of each image to be released. A version is never released twice for different code: a change is a new version.
+1. **Raise `version`** in the `Cargo.toml` of each image to be released. A version is never released twice for different code: a change is a new version. The two images always have the same version, and are released together: see [Pinned digests](#pinned-digests).
 2. **For a new release of Diverge**, set `diverge-sdk` in `Cargo.toml` to that release. It is the version of Diverge the image is stated as built for, and must name one exact version.
 3. **Bring `Cargo.lock` along**: `cargo update -p diverge-sdk` where the SDK changed, or `cargo check` where only a version did. The build is `--locked`, and fails on a `Cargo.lock` that is behind.
 4. **Commit `Cargo.toml` and `Cargo.lock` together, and push** to `main`.
@@ -54,7 +54,7 @@ A first image that is not released again keeps its digest, and nothing is writte
 
 Remote-Computer takes administration from one admin, by its digest.
 
-Before the admin is released, set `VERSION` in `Remote-Computer-Admin/src/remote.rs` to the version of `remote-computer` about to be released. The admin trusts the Remote-Computer that the registry's tag of that version names, which it looks up once it runs, so that release may come after the admin's.
+**The two are always released as one version.** `version` in `Remote-Computer-Admin/Cargo.toml` and in `Remote-Computer/Cargo.toml` is the same, raised together, and `cargo test` fails where it is not. The admin trusts the Remote-Computer of its own version: it looks up the registry's tag of that version once it runs, so the Remote-Computer release may come after the admin's, as it must.
 
 Its digest is written in:
 

@@ -262,9 +262,11 @@ Three workflows, each run by hand from Actions:
 
 The two images name each other, so they go in this order:
 
-1. **Remote-Computer-Admin.** It finds Remote-Computer by the registry tag of `VERSION` in
-   `Remote-Computer-Admin/src/remote.rs`, which is Remote-Computer's version, and hands out the link
-   named by `link!()` in `Remote-Computer-Admin/src/tools.rs`, which is the link's version.
+1. **Remote-Computer-Admin.** It finds Remote-Computer by the registry tag of its own version, so
+   the two are always released as one version: `version` is the same in
+   `Remote-Computer-Admin/Cargo.toml` and `Remote-Computer/Cargo.toml`, and a test fails where it is
+   not. It hands out the link named by `link!()` in `Remote-Computer-Protocol/src/lib.rs`, which is
+   the link's version.
 2. **Remote-Computer**, once the admin's digest is written in `ADMIN_DIGEST`
    (`Remote-Computer/src/trust.rs`): it takes administration from that image alone.
 3. **The link**, whenever it is ready. The admin points at `link-v<version>` and never at `latest`,

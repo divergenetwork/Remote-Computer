@@ -2,9 +2,10 @@
 //!
 //! The rules:
 //!
-//! 1. **Remote-Computer is [`VERSION`] of `diverge/remote-computer`**, by
-//!    its digest: among the tools nobody owns in particular, the one whose
-//!    image it is. Of several, the newest is asked.
+//! 1. **Remote-Computer is [`VERSION`] of `diverge/remote-computer`**, the
+//!    admin's own version, by its digest: among the tools nobody owns in
+//!    particular, the one whose image it is. Of several, the newest is
+//!    asked.
 //! 2. **The digest is looked up once**, by the version's tag at the
 //!    registry, and kept in the template compartment, schema
 //!    `remote_computer_admin`. From then on the kept digest is the only one
@@ -32,8 +33,10 @@ use tokio::sync::{Mutex, OnceCell};
 /// Remote-Computer's repository at the registry.
 const REPOSITORY: &str = "https://registry.diverge.network/v2/diverge/remote-computer/manifests";
 
-/// Remote-Computer's version trusted: rule 1.
-pub const VERSION: &str = "1.0.0";
+/// Remote-Computer's version trusted: rule 1. It is the admin's own:
+/// the two are released as one version, `version` in both their
+/// `Cargo.toml`s, and a test fails where the two differ.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The table the trusted digest is kept in: rule 2.
 const DDL: &str = "
@@ -224,6 +227,13 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_admin_trusts_the_remote_computer_of_its_own_version() {
+        let theirs = include_str!("../../Remote-Computer/Cargo.toml");
+        let version = theirs.lines().find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"')).expect("Remote-Computer states its version");
+        assert_eq!(version, VERSION, "Remote-Computer and Remote-Computer-Admin are released as one version: raise both");
+    }
 
     #[test]
     fn only_a_sha256_digest_is_asked() {
