@@ -13,7 +13,7 @@
 //!    not run past that. Channels run beside each other.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex as Plain, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -27,14 +27,14 @@ type Key = (i64, String, u16);
 /// Each channel's queue, by its [`Key`]: rule 3.
 #[derive(Default)]
 pub struct Channels {
-    queues: Plain<HashMap<Key, Arc<Mutex<()>>>>,
+    queues: Mutex<HashMap<Key, Arc<Mutex<()>>>>,
 }
 
 impl Channels {
     /// `user`'s turn on channel `channel` of `computer`, waiting for it at
     /// most `wait`: rule 3.
     pub async fn turn(&self, computer: i64, user: &User, channel: u16, wait: Duration) -> Result<OwnedMutexGuard<()>, Failure> {
-        let queue = self.queues.lock().unwrap_or_else(PoisonError::into_inner).entry((computer, user.named(), channel)).or_default().clone();
+        let queue = self.queues.lock().await.entry((computer, user.named(), channel)).or_default().clone();
         tokio::time::timeout(wait, queue.lock_owned()).await.map_err(|_| {
             refused!(
                 "channel {channel} was still running another command after {} seconds, so this one was not run: wait longer with `lock_timeout_seconds`, or run it on another channel",
@@ -44,8 +44,8 @@ impl Channels {
     }
 
     /// The computer removed: its channels' queues with it.
-    pub fn remove(&self, computer: i64) {
-        self.queues.lock().unwrap_or_else(PoisonError::into_inner).retain(|(of, _, _), _| *of != computer);
+    pub async fn remove(&self, computer: i64) {
+        self.queues.lock().await.retain(|(of, _, _), _| *of != computer);
     }
 }
 

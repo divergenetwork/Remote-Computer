@@ -204,7 +204,7 @@ pub async fn call(state: &State, user: &User, name: &str, arguments: JsonObject)
             let release: Release = parameters(arguments)?;
             let pool = state.store.pool(&state.client).await?;
             let id = usable(state, pool, user, &release.computer).await?;
-            state.desktops.release(id, &release.computer, user)?;
+            state.desktops.release(id, &release.computer, user).await?;
             return Ok(CallToolResult::success(vec![ContentBlock::text(format!("You gave the desktop of {:?} back.", release.computer))]));
         }
         "use_computer" => {
@@ -222,7 +222,7 @@ pub async fn call(state: &State, user: &User, name: &str, arguments: JsonObject)
     };
     // Rule 4: the lock's clock is stopped until the answer is in.
     let _using = match &action {
-        Action::Computer { .. } => Some(state.desktops.begin(id, &computer, user)?),
+        Action::Computer { .. } => Some(state.desktops.begin(id, &computer, user).await?),
         Action::Shell { .. } => None,
     };
     let outcome = state.links.ask(id, &computer, user.named(), action).await?;
@@ -306,27 +306,24 @@ async fn list_computers(state: &State, user: &User, asked: ListComputers) -> Res
     }
     usable.sort_by(|one, other| one.name.cmp(&other.name));
     let page = paging::page(usable, |computer| computer.name.clone(), asked.after.as_ref(), asked.before.as_ref(), count);
-    let computers: Vec<Value> = page
-        .items
-        .into_iter()
-        .map(|computer| {
-            let open = state.links.get(computer.id);
-            let hello = open.as_ref().map(|link| link.hello.clone()).or(computer.hello);
-            let mut listed = json!({ "name": computer.name, "online": open.is_some(), "use_computer_lock": state.desktops.listed(computer.id, Some(user)) });
-            if let Some(hello) = hello {
-                listed["os"] = json!(hello.os);
-                listed["host"] = json!(hello.host);
-                listed["monitors"] = json!(hello.monitors);
-                if let Some(display) = hello.display {
-                    listed["display"] = json!(display);
-                }
-                if let Some(desktop) = hello.desktop {
-                    listed["screenshot_size"] = json!(scaled(desktop.size()));
-                }
+    let mut computers: Vec<Value> = Vec::with_capacity(page.items.len());
+    for computer in page.items {
+        let open = state.links.get(computer.id).await;
+        let hello = open.as_ref().map(|link| link.hello.clone()).or(computer.hello);
+        let mut listed = json!({ "name": computer.name, "online": open.is_some(), "use_computer_lock": state.desktops.listed(computer.id, Some(user)).await });
+        if let Some(hello) = hello {
+            listed["os"] = json!(hello.os);
+            listed["host"] = json!(hello.host);
+            listed["monitors"] = json!(hello.monitors);
+            if let Some(display) = hello.display {
+                listed["display"] = json!(display);
             }
-            listed
-        })
-        .collect();
+            if let Some(desktop) = hello.desktop {
+                listed["screenshot_size"] = json!(scaled(desktop.size()));
+            }
+        }
+        computers.push(listed);
+    }
     Ok(CallToolResult::structured(json!({ "computers": computers, "more_before": page.more_before, "more_after": page.more_after })))
 }
 

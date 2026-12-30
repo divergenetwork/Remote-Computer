@@ -10,8 +10,6 @@
 //! 3. **No ask is made twice.** Its failure is the call's, and what the
 //!    authorizer said of a refusal is in it.
 
-use std::sync::OnceLock;
-
 use diverge_sdk::civilization::endpoints::tools::api;
 use diverge_sdk::civilization::reference;
 use diverge_sdk::container_proxy::inside::Client;
@@ -19,7 +17,7 @@ use diverge_sdk::shared::containers::api::request::Head;
 use diverge_sdk::wire::client::handle::Handle;
 use futures_util::StreamExt as _;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 /// The most an answer may be, in bytes.
 const ANSWER: usize = 4 * 1024 * 1024;
@@ -41,7 +39,7 @@ fn unauthorized(why: Option<String>) -> String {
 #[derive(Default)]
 pub struct Remote {
     handle: Mutex<Option<Handle>>,
-    template: OnceLock<String>,
+    template: OnceCell<String>,
 }
 
 impl Remote {

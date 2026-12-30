@@ -106,7 +106,7 @@ async fn linked(state: Arc<State>, computer: i64, socket: WebSocket) {
     if let Ok(pool) = state.store.pool(&state.client).await {
         let _ = store::seen(pool, computer, &hello).await;
     }
-    let (link, mut requests) = state.links.open(computer, hello);
+    let (link, mut requests) = state.links.open(computer, hello).await;
     state.asks.up(computer).await;
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(PING);
@@ -135,7 +135,7 @@ async fn linked(state: Arc<State>, computer: i64, socket: WebSocket) {
             heard = tokio::time::timeout(SILENCE, stream.next()) => match heard {
                 Ok(Some(Ok(Message::Text(text)))) => {
                     if let Ok(FromLink::Answer(answer)) = serde_json::from_str::<FromLink>(&text) {
-                        links::answered(&link, answer);
+                        links::answered(&link, answer).await;
                     }
                 }
                 Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => break,
@@ -144,9 +144,9 @@ async fn linked(state: Arc<State>, computer: i64, socket: WebSocket) {
             () = link.closed() => break,
         }
     }
-    state.links.ended(computer, &link);
+    state.links.ended(computer, &link).await;
     writer.abort();
-    if state.links.get(computer).is_none() {
+    if state.links.get(computer).await.is_none() {
         state.asks.down(computer).await;
     }
     if let Ok(pool) = state.store.pool(&state.client).await {
@@ -200,8 +200,8 @@ async fn computers(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(a
             for computer in page.items {
                 let rules = rules.remove(&computer.id).unwrap_or_default();
                 let list = |of: List| rules.iter().filter(|(list, _)| *list == of).map(|(_, who)| who.clone()).collect::<Vec<Who>>();
-                let online = state.links.get(computer.id).is_some();
-                listed.push(json!({ "computer": computer, "online": online, "use_computer_lock": state.desktops.listed(computer.id, None), "permit": list(List::Permit), "forbid": list(List::Forbid) }));
+                let online = state.links.get(computer.id).await.is_some();
+                listed.push(json!({ "computer": computer, "online": online, "use_computer_lock": state.desktops.listed(computer.id, None).await, "permit": list(List::Permit), "forbid": list(List::Forbid) }));
             }
             let mut answer = json!({ "computers": listed, "more_before": page.more_before, "more_after": page.more_after });
             if let Some(why) = state.asks.not_asked().await {
@@ -277,9 +277,9 @@ async fn remove(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body
             admitted(&headers)?;
             let pool = state.store.pool(&state.client).await?;
             let id = store::remove(pool, &body.computer).await?;
-            state.links.remove(id);
-            state.desktops.remove(id);
-            state.channels.remove(id);
+            state.links.remove(id).await;
+            state.desktops.remove(id).await;
+            state.channels.remove(id).await;
             state.asks.changed();
             Ok(json!({ "removed": body.computer }))
         }
@@ -295,13 +295,13 @@ async fn unseated(state: &State, name: &str) -> Result<(), Failure> {
     let Some(computer) = store::named_computer(pool, name).await? else {
         return Ok(());
     };
-    let Some(holder) = state.desktops.holder(computer.id) else {
+    let Some(holder) = state.desktops.holder(computer.id).await else {
         return Ok(());
     };
     let rules = store::rules_of(pool, computer.id).await?;
     let tags = if rules::needs_tags(&rules, &holder) { state.civilization.tags(&state.client, &holder).await? } else { Vec::new() };
     if !rules::may(&rules, &holder, &tags) {
-        state.desktops.evict(computer.id, &holder);
+        state.desktops.evict(computer.id, &holder).await;
     }
     Ok(())
 }

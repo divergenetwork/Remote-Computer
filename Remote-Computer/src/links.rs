@@ -12,11 +12,11 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use remote_computer_protocol::{Action, Answer, Hello, Outcome, Request, Step};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use crate::failure::Failure;
 
@@ -59,11 +59,9 @@ pub struct Link {
 impl Link {
     /// Close it: everything waiting fails (rule 3), and the socket's writer,
     /// whose requests end, closes the socket.
-    fn close(&self) {
+    async fn close(&self) {
         self.shut.send_replace(true);
-        if let Ok(mut waiting) = self.waiting.lock() {
-            waiting.clear();
-        }
+        self.waiting.lock().await.clear();
     }
 
     /// Resolves once the link is closed.
@@ -82,50 +80,51 @@ pub struct Links {
 impl Links {
     /// A link of `computer` opened, replacing any other (rule 1): it, and
     /// the requests to write to its socket.
-    pub fn open(&self, computer: i64, hello: Hello) -> (Arc<Link>, mpsc::UnboundedReceiver<String>) {
+    pub async fn open(&self, computer: i64, hello: Hello) -> (Arc<Link>, mpsc::UnboundedReceiver<String>) {
         let (out, requests) = mpsc::unbounded_channel();
         let link = Arc::new(Link { serial: self.serials.fetch_add(1, Ordering::Relaxed), hello, out, waiting: Mutex::new(HashMap::new()), next: AtomicU64::new(1), shut: watch::Sender::new(false) });
-        let replaced = self.open.lock().ok().and_then(|mut open| open.insert(computer, link.clone()));
+        let replaced = self.open.lock().await.insert(computer, link.clone());
         if let Some(replaced) = replaced {
-            replaced.close();
+            replaced.close().await;
         }
         (link, requests)
     }
 
     /// The link of `computer` ended: forgotten if it is still the one open
     /// (rule 1), and everything waiting on it fails (rule 3).
-    pub fn ended(&self, computer: i64, link: &Link) {
-        if let Ok(mut open) = self.open.lock()
-            && open.get(&computer).is_some_and(|open| open.serial == link.serial)
+    pub async fn ended(&self, computer: i64, link: &Link) {
         {
-            open.remove(&computer);
+            let mut open = self.open.lock().await;
+            if open.get(&computer).is_some_and(|open| open.serial == link.serial) {
+                open.remove(&computer);
+            }
         }
-        link.close();
+        link.close().await;
     }
 
     /// The computer removed: its link, if open, closed.
-    pub fn remove(&self, computer: i64) {
-        let removed = self.open.lock().ok().and_then(|mut open| open.remove(&computer));
+    pub async fn remove(&self, computer: i64) {
+        let removed = self.open.lock().await.remove(&computer);
         if let Some(removed) = removed {
-            removed.close();
+            removed.close().await;
         }
     }
 
     /// The link of `computer`, if one is open.
-    pub fn get(&self, computer: i64) -> Option<Arc<Link>> {
-        self.open.lock().ok().and_then(|open| open.get(&computer).cloned())
+    pub async fn get(&self, computer: i64) -> Option<Arc<Link>> {
+        self.open.lock().await.get(&computer).cloned()
     }
 
     /// Ask `computer`, named `name`, to do `action` for `user`, and wait for
     /// its answer (rule 2).
     pub async fn ask(&self, computer: i64, name: &str, user: String, action: Action) -> Result<Outcome, Failure> {
-        let Some(link) = self.get(computer) else {
+        let Some(link) = self.get(computer).await else {
             return Err(Failure::Offline(format!("the computer {name:?} is not linked now: its link program is not running")));
         };
         let wait = wait(&action);
         let id = link.next.fetch_add(1, Ordering::Relaxed);
         let (answered, answer) = oneshot::channel();
-        link.waiting.lock().map_err(|_| Failure::Offline(format!("the computer {name:?} went offline")))?.insert(id, answered);
+        link.waiting.lock().await.insert(id, answered);
         let text = serde_json::to_string(&Request { id, user, action }).map_err(|error| Failure::Parameters(error.to_string()))?;
         if link.out.send(text).is_err() {
             return Err(Failure::Offline(format!("the computer {name:?} went offline")));
@@ -134,9 +133,7 @@ impl Links {
             Ok(Ok(outcome)) => Ok(outcome),
             Ok(Err(_)) => Err(Failure::Offline(format!("the computer {name:?} went offline before it answered"))),
             Err(_) => {
-                if let Ok(mut waiting) = link.waiting.lock() {
-                    waiting.remove(&id);
-                }
+                link.waiting.lock().await.remove(&id);
                 Err(Failure::Offline(format!("the computer {name:?} did not answer within {} seconds", wait.as_secs())))
             }
         }
@@ -145,8 +142,8 @@ impl Links {
 
 /// An answer from a link, to the request waiting on it. An answer nothing
 /// waits for (it came too late) is dropped.
-pub fn answered(link: &Link, answer: Answer) {
-    let waiting = link.waiting.lock().ok().and_then(|mut waiting| waiting.remove(&answer.id));
+pub async fn answered(link: &Link, answer: Answer) {
+    let waiting = link.waiting.lock().await.remove(&answer.id);
     if let Some(waiting) = waiting {
         let _ = waiting.send(answer.outcome);
     }
@@ -163,14 +160,14 @@ mod tests {
     #[tokio::test]
     async fn a_request_is_answered_by_its_id() {
         let links = Arc::new(Links::default());
-        let (link, mut requests) = links.open(1, hello());
+        let (link, mut requests) = links.open(1, hello()).await;
         let asking = tokio::spawn({
             let links = links.clone();
             async move { links.ask(1, "box", "agent t#0".into(), Action::Computer { steps: vec![Step::Screenshot] }).await }
         });
         let request: Request = serde_json::from_str(&requests.recv().await.expect("a request")).expect("a request");
         assert_eq!(request.user, "agent t#0");
-        answered(&link, Answer { id: request.id, outcome: Outcome::Error("ok".into()) });
+        answered(&link, Answer { id: request.id, outcome: Outcome::Error("ok".into()) }).await;
         assert_eq!(asking.await.expect("joined").expect("answered"), Outcome::Error("ok".into()));
     }
 
@@ -183,19 +180,19 @@ mod tests {
     #[tokio::test]
     async fn a_new_link_replaces_the_old_and_fails_what_waited() {
         let links = Arc::new(Links::default());
-        let (old, mut requests) = links.open(1, hello());
+        let (old, mut requests) = links.open(1, hello()).await;
         let asking = tokio::spawn({
             let links = links.clone();
             async move { links.ask(1, "box", "u".into(), Action::Computer { steps: vec![Step::Screenshot] }).await }
         });
         requests.recv().await.expect("a request");
-        let (new, _requests) = links.open(1, hello());
+        let (new, _requests) = links.open(1, hello()).await;
         assert!(matches!(asking.await.expect("joined"), Err(Failure::Offline(_))));
         // The old link ending does not forget the new.
-        links.ended(1, &old);
-        assert!(links.get(1).is_some_and(|open| open.serial == new.serial));
-        links.ended(1, &new);
-        assert!(links.get(1).is_none());
+        links.ended(1, &old).await;
+        assert!(links.get(1).await.is_some_and(|open| open.serial == new.serial));
+        links.ended(1, &new).await;
+        assert!(links.get(1).await.is_none());
     }
 
     #[test]

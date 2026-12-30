@@ -157,7 +157,7 @@ async fn look(state: &State, registered: &Request, to: &Only) -> Result<Duration
         let ids: HashSet<i64> = computers.iter().map(|computer| computer.id).collect();
         inner.down.retain(|id, _| ids.contains(id));
         for computer in &computers {
-            if state.links.get(computer.id).is_some() {
+            if state.links.get(computer.id).await.is_some() {
                 inner.down.remove(&computer.id);
                 continue;
             }

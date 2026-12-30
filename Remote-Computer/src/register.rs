@@ -1,18 +1,17 @@
 //! `POST /register`: the registration, once.
 
-use std::sync::OnceLock;
-
 use axum::Json;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::civilization::{key, reference};
 use diverge_sdk::shared::containers::request::Which;
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 
 use crate::Arguments;
 
 /// The registration, once it has come.
-static REGISTERED: OnceLock<Request> = OnceLock::new();
+static REGISTERED: OnceCell<Request> = OnceCell::const_new();
 
 /// The registration, if it has come.
 pub fn registered() -> Option<&'static Request> {
