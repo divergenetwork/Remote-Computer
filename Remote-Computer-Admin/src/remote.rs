@@ -83,8 +83,11 @@ impl Remote {
             head: Head { method: "POST".to_string(), path: format!("/api/admin/{path}"), headers: vec![("content-type".to_string(), "application/json".to_string()), ("content-length".to_string(), body.len().to_string())] },
         };
         let (mut answers, way) = api::client::execute::execute(&handle, &frame).await.map_err(|error| (true, format!("Remote-Computer could not be asked: {error}")))?;
-        way.body(&body).await.map_err(|error| (true, format!("Remote-Computer could not be asked: {error}")))?;
-        way.end().await.map_err(|error| (true, format!("Remote-Computer could not be asked: {error}")))?;
+        // A body that does not go out whole is no failure of its own: a
+        // request refused is over at once, and its answer says so.
+        if way.body(&body).await.is_ok() {
+            let _ = way.end().await;
+        }
         let (mut status, mut answer) = (None, Vec::new());
         loop {
             use api::server::response::Frame;
