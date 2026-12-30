@@ -10,11 +10,8 @@
     "type": "object",
     "properties": {
       "requests": {
-        "description": "Whom Remote-Computer asks to start a computer's link while it is\nnot running: the request holds the address and the computer's key,\nwhich let whoever has them link a computer in that one's place. A\nlist of none asks nobody.",
-        "type": "array",
-        "items": {
-          "$ref": "#/$defs/Request"
-        }
+        "description": "Whom Remote-Computer asks to start a computer's link while it is\nnot running: the request holds the address and the computer's key,\nwhich let whoever has them link a computer in that one's place.\nWith every list empty, nobody is asked.",
+        "$ref": "#/$defs/Requests"
       }
     },
     "additionalProperties": false,
@@ -23,94 +20,75 @@
     ],
     "examples": [
       {
-        "requests": [
-          {
-            "accounts": {
-              "identities": [
-                {
-                  "issuer": "https://identity.diverge.network",
-                  "subject": "ronald.admin"
-                }
-              ]
-            }
+        "requests": {
+          "accounts": {
+            "identities": [
+              {
+                "issuer": "https://identity.diverge.network",
+                "subject": "ronald.admin"
+              }
+            ],
+            "tags": []
+          },
+          "agents": {
+            "instances": [],
+            "tags": []
+          },
+          "tools": {
+            "instances": [],
+            "tags": []
           }
-        ]
+        }
       }
     ],
     "$defs": {
-      "Request": {
-        "description": "Some of what a civilization has that Remote-Computer may make a request of:\nan object of one member, named for the kind, whose value is how far\ninto the kind it reaches, as `{\"accounts\": \"any\"}` or `{\"agents\":\n{\"any_tags\": [\"oncall\"]}}`.",
-        "oneOf": [
-          {
-            "description": "Accounts, which are people at their viewers: `\"any\"`, a list as\n`{\"identities\": [{\"issuer\": \"…\", \"subject\": \"…\"}]}`, or tags.",
-            "type": "object",
-            "properties": {
-              "accounts": {
-                "$ref": "#/$defs/Reach_AccountsListed"
-              }
-            },
-            "required": [
-              "accounts"
-            ],
-            "additionalProperties": false
+      "Requests": {
+        "description": "Some accounts, agents and tools. Every member is required.",
+        "type": "object",
+        "properties": {
+          "accounts": {
+            "description": "The accounts: people, and programs that act as one.",
+            "$ref": "#/$defs/Accounts"
           },
-          {
-            "description": "Agents: `\"any\"`, `\"attached\"`, which is the agents that have\nRemote-Computer, a list as `{\"agents\": [{\"template\": \"…\", \"index\":\n0}]}`, or tags.",
-            "type": "object",
-            "properties": {
-              "agents": {
-                "$ref": "#/$defs/AgentsWithin"
-              }
-            },
-            "required": [
-              "agents"
-            ],
-            "additionalProperties": false
+          "agents": {
+            "description": "The agents.",
+            "$ref": "#/$defs/Agents"
           },
-          {
-            "description": "Tools: `\"any\"`, a list as `{\"tools\": [{\"template\": \"…\", \"owner\":\n\"template\"}]}`, or tags.",
-            "type": "object",
-            "properties": {
-              "tools": {
-                "$ref": "#/$defs/ToolsWithin"
-              }
-            },
-            "required": [
-              "tools"
-            ],
-            "additionalProperties": false
+          "tools": {
+            "description": "The tools.",
+            "$ref": "#/$defs/Tools"
           }
+        },
+        "additionalProperties": false,
+        "required": [
+          "accounts",
+          "agents",
+          "tools"
         ]
       },
-      "Reach_AccountsListed": {
-        "anyOf": [
-          {
-            "type": "string",
-            "const": "any"
-          },
-          {
-            "$ref": "#/$defs/AccountsListed"
-          },
-          {
-            "$ref": "#/$defs/Tags"
-          }
-        ]
-      },
-      "AccountsListed": {
-        "description": "Exactly the accounts listed, as a grant's `within` names them: the\nobject `{\"identities\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is an account by its identity, the issuer and the subject the civilization admits it by.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+      "Accounts": {
+        "description": "Some accounts. Both lists are required, and may be empty.",
         "type": "object",
         "properties": {
           "identities": {
-            "description": "The accounts reached.",
+            "description": "These accounts.",
             "type": "array",
             "items": {
               "$ref": "#/$defs/Peer"
+            }
+          },
+          "tags": {
+            "description": "The accounts that carry any one of these tags.",
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         },
         "additionalProperties": false,
         "required": [
-          "identities"
+          "identities",
+          "tags"
         ]
       },
       "Peer": {
@@ -131,72 +109,33 @@
           "subject"
         ]
       },
-      "Tags": {
-        "description": "Which of a kind a grant reaches, by their tags: those carrying\nevery one of `all_tags` and any one of `any_tags`. A member that\nis empty is absent, and passes everything; both empty is every one\nof the kind, which `\"any\"` says more plainly. Read as a TEST, as\nthe civilization reads a `within`: a thing passes when it passes every\nmember given. The two words are the ones every list filter of the\ncivilization's already has, so a grant here and a grant of the civilization's\nread tags the same way. No other member decodes: a `within` that\nnamed something beside its tags would otherwise read as no tags at\nall, which is everything, and a grant must never widen by being\nmisread. Naming records is the other form of a\n[`Reach`](super::Reach), and is never written with this one.",
+      "Agents": {
+        "description": "Some agents. Both lists are required, and may be empty.",
         "type": "object",
         "properties": {
-          "all_tags": {
-            "description": "Every one of these among the thing's tags. Absent when empty,\nand then any tags.",
+          "instances": {
+            "description": "These agents.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ExactAgent"
+            }
+          },
+          "tags": {
+            "description": "The agents that carry any one of these tags.",
             "type": "array",
             "items": {
               "type": "string"
-            }
-          },
-          "any_tags": {
-            "description": "Any one of these among the thing's tags; with `all_tags`, both\nhold. Absent when empty, and then any tags.",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "additionalProperties": false
-      },
-      "AgentsWithin": {
-        "anyOf": [
-          {
-            "type": "string",
-            "const": "any"
-          },
-          {
-            "type": "string",
-            "const": "attached"
-          },
-          {
-            "type": "string",
-            "const": "self"
-          },
-          {
-            "type": "string",
-            "const": "never_active"
-          },
-          {
-            "$ref": "#/$defs/AgentsListed"
-          },
-          {
-            "$ref": "#/$defs/Tags"
-          }
-        ]
-      },
-      "AgentsListed": {
-        "description": "Exactly the agents listed, as a grant's `within` names them: the\nobject `{\"agents\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a [`Key`]: the template and index that are one agent's on the civilization holding it.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
-        "type": "object",
-        "properties": {
-          "agents": {
-            "description": "The agents reached.",
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/Key"
             }
           }
         },
         "additionalProperties": false,
         "required": [
-          "agents"
+          "instances",
+          "tags"
         ]
       },
-      "Key": {
-        "description": "One agent a grant reaches, by what names it once and for all on the\ncivilization that holds it: the template it was made from and its number\namong every agent that civilization ever made from that template. The\npair is given to nothing else ever, so a listed agent that is\ndeleted is reached by nothing after. No name is carried: a name is\noptional and may be given again, and a grant must not come to reach\nanother agent by one being renamed. No other member decodes.",
+      "ExactAgent": {
+        "description": "One agent, by the template it was made from and its number among\nevery agent the civilization ever made from that template. The pair is\ngiven to nothing else ever, so one that is deleted is named by\nnothing after. No other member decodes.",
         "type": "object",
         "properties": {
           "template": {
@@ -204,7 +143,7 @@
             "type": "string"
           },
           "index": {
-            "description": "The agent's number among all agents the civilization ever made from\nthat template.",
+            "description": "The agent's number among all agents the civilization ever made\nfrom that template.",
             "type": "integer",
             "format": "uint64",
             "minimum": 0
@@ -216,85 +155,54 @@
           "index"
         ]
       },
-      "ToolsWithin": {
-        "anyOf": [
-          {
-            "type": "string",
-            "const": "any"
-          },
-          {
-            "type": "string",
-            "const": "attached"
-          },
-          {
-            "type": "string",
-            "const": "self"
-          },
-          {
-            "$ref": "#/$defs/ToolsListed"
-          },
-          {
-            "$ref": "#/$defs/Tags"
-          }
-        ]
-      },
-      "ToolsListed": {
-        "description": "Exactly the tools listed, as a grant's `within` names them: the\nobject `{\"tools\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a\n[`Key`]: the tool's template and whose the tool is.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+      "Tools": {
+        "description": "Some tools. Both lists are required, and may be empty.",
         "type": "object",
         "properties": {
-          "tools": {
-            "description": "The tools reached.",
+          "instances": {
+            "description": "These tools.",
             "type": "array",
             "items": {
-              "$ref": "#/$defs/ToolKey"
+              "$ref": "#/$defs/Tool"
+            }
+          },
+          "tags": {
+            "description": "The tools that carry any one of these tags.",
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         },
         "additionalProperties": false,
         "required": [
-          "tools"
+          "instances",
+          "tags"
         ]
       },
-      "ToolKey": {
-        "description": "One tool a grant reaches, by what names it once and for\nall on the civilization that holds it: the tool template it is made\nfrom, and whose it is. One JSON object,\n`{\"template\":…,\"owner\":…}`. No other member decodes.",
+      "Tool": {
+        "description": "One tool.",
         "type": "object",
         "properties": {
           "template": {
-            "description": "The tool template, by id.",
+            "description": "Its tool template, by id.",
             "type": "string"
           },
           "owner": {
-            "description": "Whose the tool is: see [`Owner`].",
-            "$ref": "#/$defs/ToolKeyOwner"
+            "description": "The agent whose own it is. Absent for a shared tool, which is no\none agent's.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ExactAgent"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
         "required": [
-          "template",
-          "owner"
-        ]
-      },
-      "ToolKeyOwner": {
-        "description": "Whose a listed tool is: the one agent it is for, or\nnobody in particular. Externally tagged on the wire, snake case:\n`{\"agent\":{\"template\":…,\"index\":…}}`, or the string `\"template\"`. An\nagent is named by its template and index and never by its name,\nwhich may be given again.",
-        "oneOf": [
-          {
-            "description": "The one agent, once and for all: a tool's whose\ntemplate's image's `scope` is `instance`.",
-            "type": "object",
-            "properties": {
-              "agent": {
-                "$ref": "#/$defs/Key"
-              }
-            },
-            "required": [
-              "agent"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "description": "Nobody in particular: a tool's whose template's image's\n`scope` is `template`.",
-            "type": "string",
-            "const": "template"
-          }
+          "template"
         ]
       }
     }
@@ -313,7 +221,7 @@ screenshots, and work the mouse and the keyboard. A small program, the link, run
 and dials out to Remote-Computer, so the computer needs no open port.
 
 Remote-Computer-Admin is its other half: it adds computers and says who may use each. Use the same
-version of both.
+version of both: this one takes orders from no other.
 
 ## Before you start
 
@@ -324,42 +232,45 @@ version of both.
 
 ## Setting it up
 
-1. Read the digest of the version you want:
+Make a tool template, and attach it to each agent that is to use computers, or list it in the `tools` of
+an agent template:
 
-   ```bash
-   curl -s https://registry.diverge.network/namespaces/diverge/repositories/remote-computer/tags/1.0.0
-   # {"name":"1.0.0","digest":"sha256:…",…}
-   ```
-
-2. Make its template, exposing its API on your provider, and naming who is asked to start a computer's
-   link while it is not running (below):
-
-   ```bash
-   diverge run tools templates create '{
-     "image": {"digest": "<digest>", "references": [{"registry": "registry.diverge.network", "name": "diverge/remote-computer"}]},
-     "extra_memory": 0, "extra_disk": 0,
-     "arguments": {"requests": [{"accounts": {"identities": [{"issuer": "<your issuer>", "subject": "<your subject>"}]}}]},
-     "expose": [{"door": "api", "provider": {"issuer": "<provider issuer>", "subject": "<provider subject>"}}]
-   }'
-   # {"created":"<template id>"}
-   ```
-
-3. Give it to each agent that is to use computers:
-
-   ```bash
-   diverge run agents edit '{"agent":{"name":"<agent>"},"patch":[{"op":"add","path":"/tools/<template id>","value":{}}]}'
-   ```
+```json
+{
+  "image": {"digest": "sha256:<this image's digest>",
+            "references": [{"registry": "registry.diverge.network", "name": "diverge/remote-computer"}]},
+  "extra_memory": 0,
+  "extra_disk": 0,
+  "arguments": {"requests": {"accounts": {"identities": [{"issuer": "<your issuer>", "subject": "<your subject>"}],
+                                          "tags": []},
+                             "agents": {"instances": [], "tags": []},
+                             "tools": {"instances": [], "tags": []}}},
+  "expose": [{"door": "api", "provider": {"issuer": "<provider issuer>", "subject": "<provider subject>"}}],
+  "authorizer": "admin"
+}
+```
 
 Every agent that has it shares one Remote-Computer, with the same computers.
 
-**`requests`** says who is asked to start a computer's link: a list, each member an object of one kind,
-`accounts`, `agents` or `tools`, and how far into it, as `"any"`, a list, or tags. `{"accounts": "any"}`
-asks every account; `{"agents": "attached"}` asks the agents that have Remote-Computer. An empty list,
-`[]`, asks nobody.
+**`requests`** is the one argument, and it is required: who is asked to start a computer's link while it is
+not running. All three members and both lists of each are required, and a list may be empty:
 
-**The request holds the computer's key.** Whoever receives it can link a computer of their own in that
-computer's place, and so see the commands and the screen actions its users send. Reach only the people
-who set the computers up.
+| member | its lists |
+|---|---|
+| `accounts` | `identities`, each `{"issuer": "…", "subject": "…"}`, and `tags` |
+| `agents` | `instances`, each `{"template": "<agent template id>", "index": 1}`, and `tags` |
+| `tools` | `instances`, each `{"template": "<tool template id>"}` for a shared tool, with `"owner": {"template": "<agent template id>", "index": 1}` for one agent's own, and `tags` |
+
+- **Whoever either list names is asked**: those listed, and those that carry any one of the tags. With
+  every list empty, nobody is.
+- **The request holds the computer's key.** Whoever receives it can link a computer of their own in that
+  computer's place, and so see the commands and the screen actions its users send. Name only the people
+  who set the computers up. Whoever may give out a tag you name decides with you.
+- **`expose`** publishes its API, which every link connects to. Without it, no computer can be added.
+- **`authorizer`** must allow what Remote-Computer needs: see
+  [What it is allowed to do](#what-it-is-allowed-to-do).
+
+Then make Remote-Computer-Admin's template, with this template's id as its argument.
 
 ## Linking a computer
 
@@ -379,7 +290,7 @@ page says what macOS and Wayland ask of you the first time the screen is used.
 The link prints everything its users do, as they do it. It does what it is asked without asking you:
 stopping it ends their access.
 
-**While a computer's link is not connected**, for more than a minute, whoever `requests` reaches gets a
+**While a computer's link is not connected**, for more than a minute, whoever `requests` names gets a
 request for it. It says when the link was last connected, or that it never was, and holds the downloads,
 the command with the key, the setup page, and a link to the log of whoever added the computer, to ask
 them to remove it if it is no longer used. It needs no answer, and is withdrawn as soon as the link
@@ -406,10 +317,21 @@ Nobody may use a new computer until Remote-Computer-Admin allows them.
 
 ## What it is allowed to do
 
-- **Read its own record**: the agents that have it, and the address its API is published at.
-- **Read the agents that have it**, for their tags, which its rules can name.
-- **Make requests of whom `requests` reaches**, and of no one else: the request above.
-- **Take orders from one Remote-Computer-Admin only**: the release it was made with. Any other tool
+What its template's `authorizer` allows. It makes these requests, and gives a justification with each:
+
+| request | what for |
+|---|---|
+| `tools/get`, of itself | to know which agents have it, and the address its API is published at |
+| `agents/list` and `agents/get`, of the agents that have it | for their tags, which a rule can name |
+| `requests/create`, of whom `requests` names | to ask for a computer's link to be started |
+
+`"admin"` allows them, and everything else on your civilization. To allow it only these, name an
+authorizer tool of yours that does. With `"none"` no computer can be added, nobody is asked to start a
+link, and no rule for a tag works.
+
+- **If the authorizer refuses to let it ask for a link**, it does not ask again until it next starts.
+  Remote-Computer-Admin's `list_computers` says so.
+- **It takes orders from one Remote-Computer-Admin only**: the release it was made with. Any other tool
   calling its API is refused.
 
 The people and agents you allow have the computer's shell and screen as fully as whoever runs the link.
@@ -419,13 +341,16 @@ Allow only those you would let sit at it.
 
 The computers, each with its key and who added it, who may use each, and each user's shell directories
 and variables, for as long as Remote-Computer's template exists. A computer's key is shown only to
-whoever adds it and to whom `requests` reaches. Who holds a screen is forgotten when Remote-Computer
+whoever adds it and to whom `requests` names. Who holds a screen is forgotten when Remote-Computer
 stops.
 
 ## If it does not work
 
 - **`add_computer` says Remote-Computer's API is not exposed**: its template has no `expose`. Make it
-  again as in step 2, and give the new one to your agents in place of the old.
+  again with one, give the new one to your agents in place of the old, and make Remote-Computer-Admin's
+  template again with its id.
+- **"this Remote-Computer is not authorized to…"**: its template's `authorizer` does not allow that
+  request. Allow it.
 - **The link says its key was refused**: the key is wrong, or the computer was removed. Check the key,
   or add the computer again.
 - **A computer shows as offline**: its link is not running, or cannot reach the address. Start it again.

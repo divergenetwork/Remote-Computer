@@ -66,7 +66,7 @@ fn failed(failure: Failure) -> Response {
         Failure::Caller(_) => StatusCode::FORBIDDEN,
         Failure::Refused(_) | Failure::Parameters(_) => StatusCode::BAD_REQUEST,
         Failure::Offline(_) => StatusCode::CONFLICT,
-        Failure::Unregistered | Failure::Civilization(_) | Failure::Store(_) => StatusCode::SERVICE_UNAVAILABLE,
+        Failure::Unregistered | Failure::Unauthorized(..) | Failure::Civilization(_) | Failure::Store(_) => StatusCode::SERVICE_UNAVAILABLE,
     };
     (status, Json(json!({ "error": failure.to_string() }))).into_response()
 }
@@ -184,7 +184,8 @@ struct Paged<K> {
 }
 
 /// `POST /api/admin/computers`: a page of the computers, by name, each with
-/// whether it is linked now, and its rules.
+/// whether it is linked now, and its rules; and why nobody could be asked to
+/// start a link that is not running, where that is so.
 async fn computers(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(asked): Json<Paged<String>>) -> Response {
     answered(
         async {
@@ -202,7 +203,11 @@ async fn computers(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(a
                 let online = state.links.get(computer.id).is_some();
                 listed.push(json!({ "computer": computer, "online": online, "use_computer_lock": state.desktops.listed(computer.id, None), "permit": list(List::Permit), "forbid": list(List::Forbid) }));
             }
-            Ok(json!({ "computers": listed, "more_before": page.more_before, "more_after": page.more_after }))
+            let mut answer = json!({ "computers": listed, "more_before": page.more_before, "more_after": page.more_after });
+            if let Some(why) = state.asks.not_asked().await {
+                answer["not_asked"] = json!(why);
+            }
+            Ok(answer)
         }
         .await,
     )
@@ -321,7 +326,7 @@ async fn permit(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(body
                 && !state.civilization.users(&state.client, registered).await?.contains_key(&user)
             {
                 return Err(refused!(
-                    "{user} is not one of Remote-Computer's users: give the agent Remote-Computer, or attach Remote-Computer to the account's agent, first"
+                    "{user} is not one of Remote-Computer's users: give the agent Remote-Computer first"
                 ));
             }
             let pool = state.store.pool(&state.client).await?;

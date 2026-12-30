@@ -1,10 +1,11 @@
 //! The request for a computer's link: asking whom the arguments' `requests`
-//! reach to start it, while it is not running.
+//! name to start it, while it is not running.
 //!
 //! The rules:
 //!
-//! 1. **Asked of whom `requests` reaches**, and of nobody where it reaches
-//!    nobody. It takes no answer.
+//! 1. **Asked of whom `requests` names, and of nobody else**, since it holds
+//!    the computer's key; and of nobody where it names nobody. It takes no
+//!    answer.
 //! 2. **One request per computer whose link is not connected**, once it has
 //!    not been for [`GRACE`]: a link that connects again within it asks
 //!    nothing. A computer is not connected from when its link ended, or from
@@ -21,6 +22,11 @@
 //!    at once when a link connects or ends and when a computer is renamed or
 //!    removed. A request whose text changed (the computer renamed, the
 //!    address moved) is made again, and so is one the civilization let go.
+//! 6. **What the authorizer refuses is not asked again** until the container
+//!    next starts: no request is made after, and those standing stay as they
+//!    are. Any other failure is tried again at the next look. Either way
+//!    [`Asks::not_asked`] says why, which the admin's `list_computers`
+//!    answers.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -29,6 +35,7 @@ use std::time::Duration;
 
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::civilization::client::Cancel;
+use diverge_sdk::civilization::endpoints::requests::create::client::request::Only;
 use diverge_sdk::civilization::endpoints::requests::create::server::response::Frame;
 use diverge_sdk::civilization::link::{Agent, Link, Tab, Target};
 use futures_util::StreamExt as _;
@@ -63,6 +70,18 @@ struct Inner {
     held: HashMap<i64, Held>,
     /// Since when each computer has had no link: rule 2.
     down: HashMap<i64, Instant>,
+    /// Why the last request that was wanted was not made: rule 6.
+    not_asked: Option<String>,
+    /// Whether that was the authorizer's refusal.
+    refused: bool,
+}
+
+impl Inner {
+    /// A request that was wanted was not made, for `failure`: rule 6.
+    fn failed(&mut self, failure: &Failure) {
+        self.not_asked = Some(failure.to_string());
+        self.refused |= matches!(failure, Failure::Unauthorized(..));
+    }
 }
 
 /// One request standing: what it says, what withdraws it, and whether the
@@ -87,6 +106,12 @@ impl Asks {
         self.changed.notify_one();
     }
 
+    /// Why nobody could be asked to start a link that is not running,
+    /// where that is so: rule 6.
+    pub async fn not_asked(&self) -> Option<String> {
+        self.inner.lock().await.not_asked.clone()
+    }
+
     /// A computer was renamed or removed: rule 5.
     pub fn changed(&self) {
         self.changed.notify_one();
@@ -103,11 +128,9 @@ pub async fn run(state: Arc<State>) {
     };
     // Rule 1.
     let Ok(arguments) = serde_json::from_value::<Arguments>(registered.arguments.clone()) else { return };
-    if arguments.requests.is_empty() {
-        return;
-    }
+    let Some(to) = arguments.requests.to() else { return };
     loop {
-        let wait = match look(&state, registered).await {
+        let wait = match look(&state, registered, &to).await {
             Ok(next) => next,
             Err(failure) => {
                 eprintln!("asked: the computers could not be looked at: {failure}");
@@ -123,14 +146,13 @@ pub async fn run(state: Arc<State>) {
 
 /// One look at every computer: each request made, kept, made again or
 /// withdrawn, as rules 2 to 5 say. How long until the next look is due.
-async fn look(state: &State, registered: &Request) -> Result<Duration, Failure> {
+async fn look(state: &State, registered: &Request, to: &Only) -> Result<Duration, Failure> {
     let pool = state.store.pool(&state.client).await?;
     let computers = store::unlinked(pool).await?;
-    let address = state.civilization.address(&state.client, registered).await?;
     let now = Instant::now();
     let mut next = MINUTE;
-    let mut wanted: HashMap<i64, String> = HashMap::new();
-    {
+    let mut unlinked: Vec<&Unlinked> = Vec::new();
+    let refused = {
         let mut inner = state.asks.inner.lock().await;
         let ids: HashSet<i64> = computers.iter().map(|computer| computer.id).collect();
         inner.down.retain(|id, _| ids.contains(id));
@@ -144,10 +166,32 @@ async fn look(state: &State, registered: &Request) -> Result<Duration, Failure> 
                 next = next.min(GRACE - waited);
                 continue;
             }
+            unlinked.push(computer);
+        }
+        if unlinked.is_empty() && !inner.refused {
+            inner.not_asked = None;
+        }
+        inner.refused
+    };
+    // What stands already, for the computers still not linked.
+    let mut wanted: HashMap<i64, String> = {
+        let inner = state.asks.inner.lock().await;
+        unlinked.iter().filter_map(|computer| Some((computer.id, inner.held.get(&computer.id)?.text.clone()))).collect()
+    };
+    // Rule 6: once refused, it stays so, and nothing is asked.
+    if !refused && !unlinked.is_empty() {
+        // The address is asked for only where it is to be said.
+        match state.civilization.address(&state.client, registered).await {
+            Ok(Some(address)) => wanted = unlinked.iter().map(|computer| (computer.id, text(computer, &address))).collect(),
             // A computer is added only where the API is exposed; where it
             // is not now, there is no address to say, and nothing is asked.
-            if let Some(address) = &address {
-                wanted.insert(computer.id, text(computer, address));
+            Ok(None) => {
+                wanted.clear();
+                state.asks.inner.lock().await.not_asked = Some("Remote-Computer's API is not exposed now, so there is no address to link a computer to".to_string());
+            }
+            Err(failure) => {
+                eprintln!("asked: the address could not be read: {failure}");
+                state.asks.inner.lock().await.failed(&failure);
             }
         }
     }
@@ -162,10 +206,16 @@ async fn look(state: &State, registered: &Request) -> Result<Duration, Failure> 
     }
     // Rule 2: made where wanted and not standing.
     for (id, text) in wanted {
-        if state.asks.inner.lock().await.held.contains_key(&id) {
-            continue;
+        {
+            let inner = state.asks.inner.lock().await;
+            if inner.refused {
+                break;
+            }
+            if inner.held.contains_key(&id) {
+                continue;
+            }
         }
-        match state.civilization.ask(&state.client, &text).await {
+        match state.civilization.ask(&state.client, to, &text).await {
             Ok((mut said, cancel)) => {
                 let gone = Arc::new(AtomicBool::new(false));
                 let flag = gone.clone();
@@ -173,9 +223,14 @@ async fn look(state: &State, registered: &Request) -> Result<Duration, Failure> 
                     while let Some(Ok(Frame::Created(_) | Frame::Responded(_))) = said.next().await {}
                     flag.store(true, Ordering::Relaxed);
                 });
-                state.asks.inner.lock().await.held.insert(id, Held { text, cancel, gone });
+                let mut inner = state.asks.inner.lock().await;
+                inner.held.insert(id, Held { text, cancel, gone });
+                inner.not_asked = None;
             }
-            Err(failure) => eprintln!("asked: the request for a computer's link could not be made: {failure}"),
+            Err(failure) => {
+                eprintln!("asked: the request for a computer's link could not be made: {failure}");
+                state.asks.inner.lock().await.failed(&failure);
+            }
         }
     }
     Ok(next)
@@ -249,4 +304,15 @@ mod tests {
         assert!(!text.contains("never connected"));
     }
 
+    #[tokio::test]
+    async fn only_a_refusal_ends_the_asking() {
+        let asks = Asks::default();
+        assert_eq!(asks.not_asked().await, None);
+        asks.inner.lock().await.failed(&Failure::Civilization("it is gone".into()));
+        assert_eq!(asks.not_asked().await.as_deref(), Some("the civilization: it is gone"));
+        assert!(!asks.inner.lock().await.refused);
+        asks.inner.lock().await.failed(&Failure::Unauthorized("ask", Some("not today".into())));
+        assert_eq!(asks.not_asked().await.as_deref(), Some("this Remote-Computer is not authorized to ask: not today"));
+        assert!(asks.inner.lock().await.refused);
+    }
 }

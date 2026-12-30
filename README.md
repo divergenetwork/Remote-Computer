@@ -260,10 +260,10 @@ Three workflows, each run by hand from Actions:
 | `release-remote-computer` | the image `diverge/remote-computer` | its `Cargo.toml` version, and `latest` |
 | `release-link` | the link's six archives, as a GitHub release | `link-v` and `Remote-Computer-Link/Cargo.toml`'s version |
 
-The two images name each other, so they go in this order:
+Remote-Computer names the admin's image, so they go in this order:
 
-1. **Remote-Computer-Admin.** It finds Remote-Computer by the registry tag of its own version, so
-   the two are always released as one version: `version` is the same in
+1. **Remote-Computer-Admin.** The two are always released as one version, so that a user can tell which
+   belong together: `version` is the same in
    `Remote-Computer-Admin/Cargo.toml` and `Remote-Computer/Cargo.toml`, and a test fails where it is
    not. It hands out the link named by `link!()` in `Remote-Computer-Protocol/src/lib.rs`, which is
    the link's version.

@@ -1,15 +1,12 @@
-//! `POST /register`: the registration, once, and what Remote-Computer asks
-//! of the civilization.
+//! `POST /register`: the registration, once.
 
 use std::sync::OnceLock;
 
 use axum::Json;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
-use diverge_sdk::container_proxy::inside::register::response::Response;
 use diverge_sdk::civilization::{key, reference};
 use diverge_sdk::shared::containers::request::Which;
-use diverge_sdk::shared::permission::{Grant, agents, tools};
 use serde_json::{Value, json};
 
 use crate::Arguments;
@@ -28,19 +25,6 @@ pub fn own(registered: &Request) -> reference::Tool {
     reference::Tool { template: registered.template.clone(), owner: reference::Owner::Template }
 }
 
-/// What Remote-Computer asks of the civilization: its own record, for the agents
-/// that have it and the address its API is exposed at; the agents that
-/// have it, for their tags; and to make requests of whom `requests`
-/// reaches ([`asked`](crate::asked)).
-fn permissions(requests: &[crate::arguments::Request]) -> Vec<Grant> {
-    let mut grants = vec![
-        Grant::Tools(tools::Permission::Over { actions: vec![tools::Over::Get], within: tools::Within::Itself }),
-        Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Get, agents::Over::List], within: agents::Within::Attached }),
-    ];
-    grants.extend(requests.iter().cloned().map(Grant::from));
-    grants
-}
-
 /// A refusal, with its kind and why.
 fn refused(kind: &str, error: &str) -> (StatusCode, Json<Value>) {
     (StatusCode::BAD_REQUEST, Json(json!({ "kind": kind, "error": error })))
@@ -48,14 +32,14 @@ fn refused(kind: &str, error: &str) -> (StatusCode, Json<Value>) {
 
 /// `POST /register`: arguments that are not [`Arguments`] are `400`, as is
 /// an owner that is not the template (Remote-Computer is one for its
-/// template); a second registration is `409`. Otherwise `200`.
-pub async fn register(Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
-    let arguments = serde_json::from_value::<Arguments>(request.arguments.clone()).map_err(|error| refused("arguments", &error.to_string()))?;
+/// template); a second registration is `409`. Otherwise `204`.
+pub async fn register(Json(request): Json<Request>) -> Result<StatusCode, (StatusCode, Json<Value>)> {
+    serde_json::from_value::<Arguments>(request.arguments.clone()).map_err(|error| refused("arguments", &error.to_string()))?;
     let Which::Owner(key::Owner::Template) = request.which else {
         return Err(refused("owner", "Remote-Computer is its template's, and this registration says otherwise"));
     };
     if REGISTERED.set(request).is_err() {
         return Err((StatusCode::CONFLICT, Json(json!({ "kind": "registered", "error": "Remote-Computer is registered, and it never changes" }))));
     }
-    Ok((StatusCode::OK, Json(Response { dependencies: Vec::new(), permissions: permissions(&arguments.requests) })))
+    Ok(StatusCode::NO_CONTENT)
 }

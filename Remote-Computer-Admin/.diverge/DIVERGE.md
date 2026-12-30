@@ -6,9 +6,19 @@
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Arguments",
-    "description": "Remote-Computer-Admin takes no arguments: `{}`. Any member is refused.",
+    "description": "Which Remote-Computer to administer.",
     "type": "object",
-    "additionalProperties": false
+    "properties": {
+      "remote_computer": {
+        "description": "Remote-Computer's tool template, by id.",
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "remote_computer"
+    ]
   },
   "memory": 134217728,
   "disk": 268435456,
@@ -24,26 +34,29 @@ that.
 
 ## Before you start
 
-Remote-Computer must be set up first, and given to at least one agent: this tool works with the
-Remote-Computer of its own version, and finds it there. Use the same version of both.
+Make Remote-Computer's tool template first, and give it to at least one agent. Use the same version of
+both: a Remote-Computer takes orders only from the Remote-Computer-Admin it was released with.
 
 ## Setting it up
 
-It takes no arguments.
+Make a tool template, and attach it to each agent that should have it, or list it in the `tools` of an
+agent template:
 
-```bash
-curl -s https://registry.diverge.network/namespaces/diverge/repositories/remote-computer-admin/tags/1.0.0
-# {"name":"1.0.0","digest":"sha256:…",…}
-
-diverge run tools templates create '{
-  "image": {"digest": "<digest>", "references": [{"registry": "registry.diverge.network", "name": "diverge/remote-computer-admin"}]},
-  "extra_memory": 0, "extra_disk": 0,
-  "arguments": {}
-}'
-# {"created":"<template id>"}
-
-diverge run agents edit '{"agent":{"name":"<agent>"},"patch":[{"op":"add","path":"/tools/<template id>","value":{}}]}'
+```json
+{
+  "image": {"digest": "sha256:<this image's digest>",
+            "references": [{"registry": "registry.diverge.network", "name": "diverge/remote-computer-admin"}]},
+  "extra_memory": 0,
+  "extra_disk": 0,
+  "arguments": {"remote_computer": "<Remote-Computer's tool template id>"},
+  "authorizer": "admin"
+}
 ```
+
+- **`remote_computer`** is the one argument, and it is required: the Remote-Computer it runs, by its tool
+  template's id. It reaches no other. For a second Remote-Computer, make a second template.
+- **`authorizer`** must allow it to call that Remote-Computer: see
+  [What it is allowed to do](#what-it-is-allowed-to-do).
 
 Every agent that has it shares one, over the same computers.
 
@@ -54,7 +67,7 @@ An agent that has it gains these tools:
 - `add_computer`: adds a computer by a name you choose. It answers the download of the link for each
   system, the command that starts it with the computer's key, and how to set it up as a service.
 - `list_computers`: every computer, whether its link is connected, its system, who is using its screen,
-  and who may use it.
+  and who may use it; and where nobody could be asked to start a link, why.
 - `rename_computer` and `remove_computer`. Removing one closes its link, and its key stops working.
 - `permit`: lets someone use a computer: every agent, the agents with a tag, or one agent.
 - `forbid`: keeps the agents with a tag, or one agent, off a computer, whatever `permit` says.
@@ -73,26 +86,35 @@ diverge-remote-computer-link --url <address> --key <key>
 
 and keep it running, best as a service:
 [setting up the link](https://github.com/divergenetwork/Remote-Computer#setting-up-the-link). Until it
-connects, and whenever it is not connected, Remote-Computer asks whoever its `requests` reach to start it,
+connects, and whenever it is not connected, Remote-Computer asks whoever its `requests` name to start it,
 with the same instructions and a link to the log of whoever added the computer.
 
 ## What it is allowed to do
 
-- **List the tools**, to find Remote-Computer.
-- **Call Remote-Computer's API**, to add, change and list computers and rules. Remote-Computer takes
-  this from the one Remote-Computer-Admin it was released with, and refuses any other.
+What its template's `authorizer` allows. It makes one request, and gives a justification with it:
+
+| request | what for |
+|---|---|
+| `tools/api`, of the Remote-Computer it names | everything it does: to add, change and list computers, rules and users |
+
+`"admin"` allows it, and everything else on your civilization. To allow it only this, name an authorizer
+tool of yours that does. With `"none"` it can do nothing.
 
 ## What it keeps
 
-Which Remote-Computer it works with, found the first time it is used. The computers and their rules are
-Remote-Computer's.
+Nothing. The computers and their rules are Remote-Computer's.
 
 ## If it does not work
 
-- **"there is no Remote-Computer 1.0.0 running"**: give Remote-Computer of the same version to an agent,
-  then try again.
+- **"there is no Remote-Computer of the template…"**: no agent has that Remote-Computer, or
+  `remote_computer` is another template's id. Give it to an agent, or make this template again with the
+  right id.
+- **"only Remote-Computer-Admin, as released, may administer Remote-Computer"**: the two are of different
+  versions. Use the same version of both.
+- **"this Remote-Computer-Admin is not authorized to…"**: its template's `authorizer` does not allow the
+  call. Allow it.
 - **The key from `add_computer` is lost**: Remote-Computer's request for the computer's link holds it,
-  for whoever its `requests` reach. Otherwise remove the computer and add it again.
+  for whoever its `requests` name. Otherwise remove the computer and add it again.
 
 ## Source
 

@@ -54,7 +54,7 @@ A first image that is not released again keeps its digest, and nothing is writte
 
 Remote-Computer takes administration from one admin, by its digest.
 
-**The two are always released as one version.** `version` in `Remote-Computer-Admin/Cargo.toml` and in `Remote-Computer/Cargo.toml` is the same, raised together, and `cargo test` fails where it is not. The admin trusts the Remote-Computer of its own version: it looks up the registry's tag of that version once it runs, so the Remote-Computer release may come after the admin's, as it must.
+**The two are always released as one version.** `version` in `Remote-Computer-Admin/Cargo.toml` and in `Remote-Computer/Cargo.toml` is the same, raised together, and `cargo test` fails where it is not. It is how a user can tell which two belong together.
 
 Its digest is written in:
 

@@ -15,7 +15,12 @@ pub enum Failure {
     Refused(String),
     /// The computer's link is not connected.
     Offline(String),
-    /// The civilization could not be reached, or answered with an error.
+    /// The authorizer refused what Remote-Computer asked of the
+    /// civilization: what that was, and what it said, if anything. It is
+    /// not asked again.
+    Unauthorized(&'static str, Option<String>),
+    /// The civilization could not be reached, or answered with an error, or
+    /// the authorizer gave no answer.
     Civilization(String),
     /// The store could not be reached, or refused a statement.
     Store(String),
@@ -28,6 +33,8 @@ impl fmt::Display for Failure {
             Failure::Caller(why) => write!(f, "Remote-Computer could not tell who is calling: {why}"),
             Failure::Parameters(why) => write!(f, "the parameters are not what this tool takes: {why}"),
             Failure::Refused(why) | Failure::Offline(why) => f.write_str(why),
+            Failure::Unauthorized(what, None) => write!(f, "this Remote-Computer is not authorized to {what}"),
+            Failure::Unauthorized(what, Some(why)) => write!(f, "this Remote-Computer is not authorized to {what}: {why}"),
             Failure::Civilization(why) => write!(f, "the civilization: {why}"),
             Failure::Store(why) => write!(f, "the store: {why}"),
         }

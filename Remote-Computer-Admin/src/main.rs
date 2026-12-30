@@ -26,11 +26,15 @@ use crate::server::{Admin, State};
 /// `.diverge/DIVERGE.md`.
 const NAME: &str = "remote-computer-admin";
 
-/// The arguments the tool takes: none.
-#[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
+/// The arguments the tool takes.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(title = "Arguments", description = "Remote-Computer-Admin takes no arguments: `{}`. Any member is refused.")]
-pub struct Arguments {}
+#[schemars(title = "Arguments", description = "Which Remote-Computer to administer.")]
+pub struct Arguments {
+    /// Remote-Computer's tool template, by id.
+    #[schemars(length(min = 1))]
+    pub remote_computer: String,
+}
 
 /// The program: the server, or on `--schema`, the schema.
 fn main() {
@@ -55,9 +59,9 @@ fn main() {
 /// registration, and the MCP server at `/mcp`.
 async fn serve() {
     let state = Arc::new(State::default());
-    let admin = Admin::new(state);
+    let admin = Admin::new(state.clone());
     let mcp = StreamableHttpService::new(move || Ok(admin.clone()), sessions(), StreamableHttpServerConfig::default());
-    let app = axum::Router::new().route("/register", axum::routing::post(register::register)).nest_service("/mcp", mcp);
+    let app = axum::Router::new().route("/register", axum::routing::post(register::register)).nest_service("/mcp", mcp).with_state(state);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", diverge_sdk::container_proxy::inside::port())).await.expect("the port could not be bound");
     axum::serve(listener, app).await.expect("the server stopped unexpectedly");
 }
