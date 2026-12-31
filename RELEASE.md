@@ -59,6 +59,7 @@ Remote-Computer takes administration from one admin, by its digest.
 Its digest is written in:
 
 - `ADMIN_DIGEST`, in `Remote-Computer/src/trust.rs`
+- the admin's tool template, and its version above it, in `Remote-Computer/.diverge/DIVERGE.md`
 
 ## The link
 

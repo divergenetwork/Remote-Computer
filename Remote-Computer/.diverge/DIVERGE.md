@@ -270,7 +270,22 @@ not running. All three members and both lists of each are required, and a list m
 - **`authorizer`** must allow what Remote-Computer needs: see
   [What it is allowed to do](#what-it-is-allowed-to-do).
 
-Then make Remote-Computer-Admin's template, with this template's id as its argument.
+Then make Remote-Computer-Admin's template, with this template's id as its argument. This is version 1.0.4, the
+only one that this Remote-Computer takes orders from:
+
+```json
+{
+  "image": {"digest": "sha256:61fdbc4fac3bdb029e6688d4a1042fe67d8a8fa43e5e36f397f41561f80f0d5f",
+            "references": [{"registry": "registry.diverge.network", "name": "diverge/remote-computer-admin"}]},
+  "extra_memory": 0,
+  "extra_disk": 0,
+  "arguments": {"remote_computer": "<Remote-Computer's tool template id>"},
+  "authorizer": "admin"
+}
+```
+
+Attach it only to an agent you trust with every computer. Its `authorizer` must allow `tools/api` on this
+Remote-Computer.
 
 ## Linking a computer
 
